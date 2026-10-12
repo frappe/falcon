@@ -1,7 +1,14 @@
 """livecode kernel to execute code in a sandbox.
+
+Hardened variant: the per-run temp dir is the only place a request can write
+(no path traversal onto the Falcon host), and the runner container has no
+network, no extra capabilities, a non-root user, a read-only rootfs and a
+process cap. A run that ignores the in-container `timeout` is killed from here.
 """
+import asyncio
 import aiodocker
 from pathlib import Path
+import os
 import tempfile
 import json
 from .msgtypes import ExecMessage
@@ -9,6 +16,10 @@ from . import config
 
 # Megabytes a run may use, unless its runtime sets `memory`.
 DEFAULT_MEMORY = 100
+
+# Hard ceiling enforced from the server side, above the in-container `timeout`.
+RUN_TIMEOUT = 15
+
 
 class Kernel:
     def __init__(self, runtime):
@@ -34,6 +45,9 @@ class Kernel:
                 env=msg.env,
                 memory=kspec.get('memory', DEFAULT_MEMORY))
 
+            # The log stream stays open until the container exits, so the clock runs beside it.
+            watchdog = asyncio.create_task(self.kill_after(container, RUN_TIMEOUT))
+
             # TODO: read stdout and stderr seperately
             try:
                 async for line in self.read_docker_log_lines(container):
@@ -49,8 +63,13 @@ class Kernel:
                     yield msg
             finally:
                 status = await container.wait()
+                watchdog.cancel()
                 yield {"msgtype": "exitstatus", "exitstatus": status['StatusCode']}
-                await container.delete()
+                await container.delete(force=True)
+
+    async def kill_after(self, container, seconds):
+        await asyncio.sleep(seconds)
+        await container.kill()
 
     async def read_docker_log_lines(self, container, max_line_length=1000000):
         """Reads the docker log line by line.
@@ -84,22 +103,45 @@ class Kernel:
             yield remaining
 
     def save_file(self, root, filename, contents):
-        Path(root, filename).write_text(contents)
+        # A request controls `filename` (files[].filename, code_filename, or a
+        # multipart field name). Resolve it and refuse anything that lands
+        # outside the per-run dir, so `../x` or `/etc/cron.d/x` cannot write to
+        # the Falcon host.
+        root_path = Path(root).resolve()
+        target = (root_path / filename).resolve()
+        if target.parent != root_path:
+            raise ValueError(f"invalid filename: {filename!r}")
+        target.write_text(contents)
+        target.chmod(0o644)
 
     async def start_container(self, image, command, root, env, memory=DEFAULT_MEMORY):
         docker = aiodocker.Docker()
         print('== starting a container ==')
-        # command = ["timeout", "10"] + command
+        # The runner must stay sealed off: no network (exercises read their
+        # input from the `stdin` file, not the wire), no privilege gain, a
+        # read-only rootfs, a non-root user and a process cap. /app stays
+        # writable (compiled runtimes build there), so widen the per-run dir
+        # for the non-root container user. HOME is on the /tmp tmpfs because Go
+        # needs a build cache, and runs its binary from /tmp.
+        os.chmod(root, 0o777)
         env_entries = [f'{k}={v}' for k, v in env.items()]
         config = {
             'Cmd': command,
             'Image': image,
-            'Env': ["PYTHONUNBUFFERED=1", "PYTHONDONTWRITEBYTECODE=1"] + env_entries,
+            'User': '65534:65534',
+            'Env': ["PYTHONUNBUFFERED=1", "PYTHONDONTWRITEBYTECODE=1", "HOME=/tmp"] + env_entries,
             'HostConfig': {
                 'Binds': [
                     root + ":/app"
                 ],
+                'NetworkMode': 'none',
+                'CapDrop': ['ALL'],
+                'SecurityOpt': ['no-new-privileges'],
+                'ReadonlyRootfs': True,
+                'Tmpfs': {'/tmp': 'rw,exec,size=64m,nosuid'},
+                'PidsLimit': 64,
                 "Memory": memory*1024*1024,
+                "MemorySwap": memory*1024*1024,
                 "CPUQuota": 50000,
                 "CPUPeriod": 100000,
             }

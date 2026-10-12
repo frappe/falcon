@@ -17,7 +17,7 @@ class FinishedContainer:
     async def wait(self):
         return {"StatusCode": 0}
 
-    async def delete(self):
+    async def delete(self, force=False):
         pass
 
 
