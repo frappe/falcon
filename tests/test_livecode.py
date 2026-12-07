@@ -16,6 +16,9 @@ def event_loop():
     yield loop
     loop.close()
 
+# Sessions are open to local development, so the tests connect as a local page.
+LOCAL_ORIGIN = {"origin": "http://localhost:8000"}
+
 class LiveCodeTest:
     """LiveCodeTest runs all the steps specified in an YAML test file.
     """
@@ -25,7 +28,7 @@ class LiveCodeTest:
     def runtest(self):
         steps = yaml.safe_load(open(self.path))
         client = TestClient(app)
-        with client.websocket_connect('/livecode') as ws:
+        with client.websocket_connect('/livecode', headers=LOCAL_ORIGIN) as ws:
             for step in steps:
                 if 'send' in step:
                     # send the message

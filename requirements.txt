@@ -3,6 +3,7 @@ aiofiles
 uvicorn[standard]
 Jinja2
 aiodocker
+httpx
 flake8
 requests
 python-multipart
