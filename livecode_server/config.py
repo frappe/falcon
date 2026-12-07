@@ -23,7 +23,9 @@ DEFAULT_CONFIG = {
         "rust": {
             "image": "fossunited/falcon-rust",
             "command": [],
-            "code_filename": "main.rs"
+            "code_filename": "main.rs",
+            # The compiler does not fit in the default 100 MB: a run then takes minutes.
+            "memory": 256
         },
         "golang": {
             "image": "fossunited/falcon-golang",

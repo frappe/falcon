@@ -7,6 +7,9 @@ import json
 from .msgtypes import ExecMessage
 from . import config
 
+# Megabytes a run may use, unless its runtime sets `memory`.
+DEFAULT_MEMORY = 100
+
 class Kernel:
     def __init__(self, runtime):
         self.runtime = runtime
@@ -28,7 +31,8 @@ class Kernel:
                 image=kspec['image'],
                 command=msg.command or kspec['command'],
                 root=root,
-                env=msg.env)
+                env=msg.env,
+                memory=kspec.get('memory', DEFAULT_MEMORY))
 
             # TODO: read stdout and stderr seperately
             try:
@@ -82,7 +86,7 @@ class Kernel:
     def save_file(self, root, filename, contents):
         Path(root, filename).write_text(contents)
 
-    async def start_container(self, image, command, root, env):
+    async def start_container(self, image, command, root, env, memory=DEFAULT_MEMORY):
         docker = aiodocker.Docker()
         print('== starting a container ==')
         # command = ["timeout", "10"] + command
@@ -95,7 +99,7 @@ class Kernel:
                 'Binds': [
                     root + ":/app"
                 ],
-                "Memory": 100*1024*1024,
+                "Memory": memory*1024*1024,
                 "CPUQuota": 50000,
                 "CPUPeriod": 100000,
             }
