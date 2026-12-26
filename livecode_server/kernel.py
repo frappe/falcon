@@ -17,11 +17,20 @@ DEFAULT_MEMORY = 100
 # Seconds a program may run.
 RUN_TIMEOUT = 15
 
+# Seconds a run may take in all, with starting its container and sending its output.
+TURN_TIMEOUT = 30
+
+# Runs that may wait for each one that runs. LMS sends up to 5 at once for a submission.
+WAITING_PER_RUN = 5
+
 # The status of a program that was killed.
 KILLED = 137
 
 # The status of `timeout`, which some images use to stop a program before RUN_TIMEOUT.
 TIMED_OUT = 124
+
+# Seconds a run may wait for its turn. LMS gives up on an answer after 20.
+WAIT_TIMEOUT = 10
 
 # Seconds to wait before another attempt at killing or removing a container.
 RETRY_DELAY = 1
@@ -50,12 +59,51 @@ class TooMuchOutput(Exception):
     """Raised when a program printed more than MAX_OUTPUT or MAX_LINES."""
 
 
+class Busy(Exception):
+    """Raised when a run can not get its turn soon."""
+    def __str__(self):
+        return "too many programs are running, try again in a few seconds"
+
+
+class RunQueue:
+    """Limits how many programs run at the same time."""
+    def __init__(self):
+        self.max_runs = config.get_max_runs()
+        self.free = asyncio.Semaphore(self.max_runs)
+        self.waiting = 0
+
+    @asynccontextmanager
+    async def turn(self):
+        """Waits until a program may run, or raises Busy when that takes too long."""
+        if self.free.locked() and self.waiting >= WAITING_PER_RUN * self.max_runs:
+            raise Busy
+        self.waiting += 1
+        try:
+            async with asyncio.timeout(WAIT_TIMEOUT):
+                await self.free.acquire()
+        except TimeoutError:
+            raise Busy from None
+        finally:
+            self.waiting -= 1
+        try:
+            # A client that does not read its output would keep the turn forever.
+            async with asyncio.timeout(TURN_TIMEOUT):
+                yield
+        finally:
+            self.free.release()
+
+
+run_queue = RunQueue()
+
+
 class Kernel:
     def __init__(self, runtime):
         self.runtime = runtime
 
     async def execute(self, msg: ExecMessage):
         """Executes the code and yields the messages whenever something is printed by that code.
+
+        The caller has to hold a turn of the run queue.
         """
         async with self.new_container(msg) as container:
             await container.start()

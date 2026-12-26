@@ -18,7 +18,7 @@ import json
 import time
 import shlex
 from contextlib import aclosing, suppress
-from .kernel import Kernel
+from .kernel import Busy, Kernel, run_queue
 from .utils import templates_dir, static_dir, codemirror_dir
 from .msgtypes import ExecMessage, InvalidMessage
 from .origin import is_allowed_origin
@@ -81,7 +81,7 @@ class LiveCode(WebSocketEndpoint):
         elif msgtype == "exec":
             try:
                 await self.on_exec(ws, ExecMessage(msg))
-            except InvalidMessage as e:
+            except (InvalidMessage, Busy) as e:
                 await ws.send_json({"msgtype": "error", "error": str(e)})
                 await ws.close()
         else:
@@ -100,7 +100,7 @@ class LiveCode(WebSocketEndpoint):
         await ws.close()
 
     async def send_output(self, ws, msg):
-        async with aclosing(Kernel(msg.runtime).execute(msg)) as messages:
+        async with run_queue.turn(), aclosing(Kernel(msg.runtime).execute(msg)) as messages:
             async for kmsg in messages:
                 await ws.send_json(kmsg)
 
@@ -195,7 +195,7 @@ async def runtime_exec(request):
     async def process():
         output = []
         exit_status = -1
-        async with aclosing(k.execute(exec_msg)) as messages:
+        async with run_queue.turn(), aclosing(k.execute(exec_msg)) as messages:
             async for msg in messages:
                 if msg['msgtype'] == 'write':
                     output.append(msg['data'])
@@ -203,7 +203,10 @@ async def runtime_exec(request):
                     exit_status = msg['exitstatus']
         return exit_status, "".join(output)
 
-    exit_status, output = await run_while_connected(process(), request.receive)
+    try:
+        exit_status, output = await run_while_connected(process(), request.receive)
+    except TimeoutError:
+        raise HTTPException(504, "the program could not be started and finished in time") from None
     t1 = time.time()
     dt = t1-t0
     headers = {
@@ -213,14 +216,17 @@ async def runtime_exec(request):
     return PlainTextResponse(output, media_type="text/plain", headers=headers)
 
 class RunResponse(StreamingResponse):
-    """Ends the run together with the response, also when the client left."""
+    """Ends the run together with the response, also when the client left.
+
+    It waits for its turn first, as the status can not change once the response started.
+    """
     async def __call__(self, scope, receive, send):
         with suppress(ClientDisconnect):
             await run_while_connected(self.run(send), receive)
 
     async def run(self, send):
         # Not super().__call__, which stops the run again and again and so cuts off its cleanup.
-        async with aclosing(self.body_iterator):
+        async with run_queue.turn(), aclosing(self.body_iterator):
             await self.stream_response(send)
 
 async def livecode_exec(request):
@@ -251,6 +257,9 @@ async def livecode_exec(request):
 async def invalid_message(request, exc):
     return PlainTextResponse(str(exc), status_code=400)
 
+async def busy(request, exc):
+    return PlainTextResponse(str(exc), status_code=503, headers={"Retry-After": "5"})
+
 async def client_left(request, exc):
     """Ends the request without an error in the log. Nobody gets this answer."""
     return PlainTextResponse(status_code=499)
@@ -271,4 +280,4 @@ app = Starlette(
         Mount('/static', app=StaticFiles(directory=static_dir), name="static"),
     ],
     middleware=middleware,
-    exception_handlers={InvalidMessage: invalid_message, ClientDisconnect: client_left})
+    exception_handlers={InvalidMessage: invalid_message, ClientDisconnect: client_left, Busy: busy})

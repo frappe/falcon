@@ -8,7 +8,7 @@ It uses websockets for bidrectional communication and can support interactive ap
 
 Falcon runs on any unix computer and the following software are required.
 
-* Python 3
+* Python 3.11 or newer
 * Docker
 
 ## The Setup
@@ -369,6 +369,45 @@ Falcon runs the code of anyone who can reach it. Copy `config_sample.yml`, point
 
 * `api_key` - callers of `/exec` and `/runtimes` must then send it. Web pages use the
   websocket, which only checks the site a page claims to be on.
+* `max_runs` - how many programs may run at the same time.
+
+Falcon does not limit how often one caller may run code. Do that in the proxy in front of
+it. A program may run for 15 seconds, so a caller that starts `max_runs / 15` endless
+programs a second keeps everyone else out. Stay well below that rate for each address. An
+LMS server needs a higher one, as it sends the runs of all its learners, up to 5 at once for
+each submission. For example in nginx, for `max_runs: 16`:
+
+```
+# The addresses of your LMS servers.
+geo $is_lms {
+    default 0;
+    203.0.113.7 1;
+}
+
+# A request with an empty key is not counted.
+map $is_lms $lms { 0 ""; 1 $binary_remote_addr; }
+map $is_lms $other { 0 $binary_remote_addr; 1 ""; }
+limit_req_zone $lms zone=lms:10m rate=20r/s;
+limit_req_zone $other zone=other:10m rate=30r/m;
+
+server {
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+
+    location / {
+        proxy_pass http://127.0.0.1:8010;
+    }
+    location ~ ^/(exec|livecode|runtimes/) {
+        limit_req zone=lms burst=100 nodelay;
+        limit_req zone=other burst=10 nodelay;
+        proxy_pass http://127.0.0.1:8010;
+    }
+}
+```
+
+The learners of one school often share an address, and the browser of each one connects to
+`/livecode` by itself. Raise the second rate together with `max_runs` when they get refused.
 
 ## LICENSE
 

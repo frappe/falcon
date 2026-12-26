@@ -7,6 +7,11 @@
 # claims to be a trusted page can still run code there.
 # api_key: change-me
 
+# How many programs may run at the same time, for each worker process of Falcon. Five
+# times as many wait up to 10 seconds for their turn, and Falcon answers 503 to the rest.
+# The default is 4 for each CPU.
+# max_runs: 16
+
 # Web pages that may run code. Frappe sites and local development always may. Add a
 # site here when its address is private, as Falcon does not contact those.
 # allowed_origins:
