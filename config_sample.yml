@@ -6,6 +6,15 @@
 # Without it, anyone who can reach Falcon can run code there.
 # api_key: change-me
 
+# How many programs may run at the same time, for each worker process of Falcon. As many
+# again wait for their turn, and Falcon answers 503 to the rest. The default is 4 for
+# each CPU.
+# max_runs: 16
+
+# OCI runtime for the containers. With runsc (gVisor), which has to be installed on the
+# host, a program does not share the kernel of the host.
+# container_runtime: runsc
+
 # Web pages that may run code. Frappe sites and local development always may. Add a
 # site here when its address is private, as Falcon does not contact those.
 # allowed_origins:

@@ -18,7 +18,7 @@ import time
 import shlex
 from contextlib import aclosing, suppress
 
-from .kernel import Kernel
+from .kernel import Busy, Kernel, run_queue
 from .utils import templates_dir, static_dir, codemirror_dir
 from .msgtypes import ExecMessage, InvalidMessage
 from .origin import is_allowed_origin
@@ -58,12 +58,10 @@ class LiveCode(WebSocketEndpoint):
             await self.on_quit(ws, msg)
         elif msgtype == "exec":
             try:
-                exec_msg = ExecMessage(msg)
-            except InvalidMessage as e:
+                await self.on_exec(ws, ExecMessage(msg))
+            except (InvalidMessage, Busy) as e:
                 await ws.send_json({"msgtype": "error", "error": str(e)})
                 await ws.close()
-                return
-            await self.on_exec(ws, exec_msg)
         else:
             await self.on_unknown_message(ws, msg)
 
@@ -90,7 +88,7 @@ class LiveCode(WebSocketEndpoint):
         await ws.close()
 
     async def send_output(self, ws, msg):
-        async with aclosing(Kernel(msg.runtime).execute(msg)) as messages:
+        async with run_queue.turn(), aclosing(Kernel(msg.runtime).execute(msg)) as messages:
             async for kmsg in messages:
                 await ws.send_json(kmsg)
 
@@ -199,7 +197,8 @@ async def runtime_exec(request):
                 exit_status = msg['exitstatus']
         return exit_status, "".join(output)
 
-    exit_status, output = await process()
+    async with run_queue.turn():
+        exit_status, output = await process()
     t1 = time.time()
     dt = t1-t0
     headers = {
@@ -207,6 +206,12 @@ async def runtime_exec(request):
         "X-Falcon-Time-Taken": str(dt)
     }
     return PlainTextResponse(output, media_type="text/plain", headers=headers)
+
+class RunResponse(StreamingResponse):
+    """Waits for the turn of the run first, as the status can not change once the response started."""
+    async def __call__(self, scope, receive, send):
+        async with run_queue.turn():
+            await super().__call__(scope, receive, send)
 
 async def livecode_exec(request):
     """Simple API endpoint to execute code and get all the output in the response.
@@ -231,10 +236,13 @@ async def livecode_exec(request):
                 if msg['msgtype'] == 'write':
                     yield msg['data']
 
-    return StreamingResponse(process(), media_type='text/plain')
+    return RunResponse(process(), media_type='text/plain')
 
 async def invalid_message(request, exc):
     return PlainTextResponse(str(exc), status_code=400)
+
+async def busy(request, exc):
+    return PlainTextResponse(str(exc), status_code=503, headers={"Retry-After": "5"})
 
 middleware = [
     Middleware(CORSMiddleware,
@@ -252,4 +260,4 @@ app = Starlette(
         Mount('/static', app=StaticFiles(directory=static_dir), name="static"),
     ],
     middleware=middleware,
-    exception_handlers={InvalidMessage: invalid_message})
+    exception_handlers={InvalidMessage: invalid_message, Busy: busy})

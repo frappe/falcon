@@ -7,6 +7,8 @@ non-root user, a read-only rootfs and a process cap. A run that outlives RUN_TIM
 """
 import asyncio
 import aiodocker
+from collections import deque
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 import os
 import shutil
@@ -33,12 +35,66 @@ OUTPUT_LIMIT_MESSAGE = "\nStopped: the program printed too much.\n"
 KILL_RETRY_DELAY = 1
 
 
+class Busy(Exception):
+    """Raised when too many runs already wait for their turn."""
+
+
+class RunQueue:
+    """Limits how many programs run at the same time."""
+    def __init__(self):
+        self.running = 0
+        self.waiting = deque()
+
+    @asynccontextmanager
+    async def turn(self):
+        """Waits until a program may run, or raises Busy when too many already wait."""
+        max_runs = config.get_max_runs()
+        if self.running < max_runs:
+            self.running += 1
+        elif len(self.waiting) < max_runs:
+            await self.wait()
+        else:
+            raise Busy("too many programs are running, try again in a few seconds")
+        try:
+            yield
+        finally:
+            self.leave()
+
+    async def wait(self):
+        turn = asyncio.get_running_loop().create_future()
+        self.waiting.append(turn)
+        try:
+            await turn
+        except asyncio.CancelledError:
+            if not turn.cancelled():
+                # It got its turn just before it gave up.
+                self.leave()
+            else:
+                with suppress(ValueError):
+                    self.waiting.remove(turn)
+            raise
+
+    def leave(self):
+        """Hands the turn to the run that waits longest."""
+        while self.waiting:
+            turn = self.waiting.popleft()
+            if not turn.done():
+                turn.set_result(None)
+                return
+        self.running -= 1
+
+
+run_queue = RunQueue()
+
+
 class Kernel:
     def __init__(self, runtime):
         self.runtime = runtime
 
     async def execute(self, msg: ExecMessage):
         """Executes the code and yields the messages whenever something is printed by that code.
+
+        The caller has to hold a turn of the run queue.
         """
         kspec = config.get_runtime(self.runtime)
         code_filename = msg.code_filename or kspec['code_filename']
@@ -174,7 +230,7 @@ class Kernel:
         # explicit `exec`, as Docker defaults to noexec and the Go runtime
         # runs its binary from there. Rust does so from /app.
         env_entries = [f'{k}={v}' for k, v in env.items()]
-        config = {
+        options = {
             'Cmd': args,
             'Image': image,
             'User': '65534:65534',
@@ -201,7 +257,9 @@ class Kernel:
                 "CPUPeriod": 100000,
             }
         }
+        if config.get_container_runtime():
+            options['HostConfig']['Runtime'] = config.get_container_runtime()
         if command:
             # The images have an entrypoint, which would take the command as its arguments.
-            config.update(Entrypoint=command, Cmd=[])
-        return await docker.containers.create(config=config)
+            options.update(Entrypoint=command, Cmd=[])
+        return await docker.containers.create(config=options)

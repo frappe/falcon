@@ -356,6 +356,36 @@ $ curl -Fmain.py=@main.py -F test_main.py=test_main.py -H 'X-FALCON-MODE: test' 
 * `X-FALCON-ARGS` - command-line arguments passed
 * `X-FALCON-ENV` - space separated env variables 'FOO=bar X=1'
 
+* `Authorization` - `Bearer <key>`, when the server has an `api_key`
+
+## Running It in Production
+
+Falcon runs the code of anyone who can reach it. Copy `config_sample.yml`, point
+`FALCON_CONFIG_FILE` to the copy, and set at least:
+
+* `api_key` - callers of `/exec` and `/runtimes` must then send it. Web pages use the
+  websocket, which only checks which site the page is on.
+* `max_runs` - how many programs may run at the same time.
+* `container_runtime: runsc` - runs the programs under
+  [gVisor](https://gvisor.dev/docs/user_guide/install/), so that they do not share the
+  kernel of the host.
+
+Falcon does not limit how often one caller may run code. Do that in the proxy in front of
+it. Set the rate with care: an LMS server sends the runs of all its learners from one
+address. For example in nginx:
+
+```
+limit_req_zone $binary_remote_addr zone=falcon:10m rate=2r/s;
+
+location / {
+    limit_req zone=falcon burst=20 nodelay;
+    proxy_pass http://127.0.0.1:8010;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+}
+```
+
 ## LICENSE
 
 This repository has been released under the [MIT License](https://github.com/fossunited/falcon/blob/main/LICENSE).

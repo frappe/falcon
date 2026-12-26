@@ -65,6 +65,14 @@ def get_runtime(name):
 def has_runtime(name):
     return get_runtime(name) is not None
 
+def get_max_runs():
+    """How many programs may run at the same time. Each gets half a CPU."""
+    return CONFIG.get("max_runs") or 4 * (os.cpu_count() or 1)
+
+def get_container_runtime():
+    """The OCI runtime of the containers, such as runsc, or None for the default of docker."""
+    return CONFIG.get("container_runtime")
+
 def get_api_key():
     """Secret that callers of the HTTP endpoints must send, or None to not ask for one."""
     return CONFIG.get("api_key")
