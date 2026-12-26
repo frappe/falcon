@@ -4,10 +4,11 @@ import json
 from unittest.mock import patch
 
 import pytest
+from aiodocker.exceptions import DockerError
 from aiodocker.images import DockerImages
 from starlette.testclient import TestClient
 
-from livecode_server import kernel
+from livecode_server import config, kernel
 from livecode_server.kernel import Kernel
 from livecode_server.msgtypes import ExecMessage
 from livecode_server.server import app
@@ -89,3 +90,9 @@ def test_output_on_the_disk_of_the_server_is_limited():
             return (await container.show())["HostConfig"]["LogConfig"]
 
     assert asyncio.run(get_log_config()) == kernel.LOG_CONFIG
+
+
+def test_run_uses_the_configured_container_runtime():
+    with patch.dict(config.CONFIG, container_runtime="no-such-runtime"), \
+            pytest.raises(DockerError, match="no-such-runtime"):
+        run_python("print(1)")

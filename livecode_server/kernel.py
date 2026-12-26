@@ -221,7 +221,7 @@ class Kernel:
     async def create_container(self, image, command, args, root, env, memory=DEFAULT_MEMORY):
         print('== creating a container ==')
         env_entries = [f'{k}={v}' for k, v in env.items()]
-        config = {
+        options = {
             'Entrypoint': START_COMMAND,
             'Image': image,
             'User': '65534:65534',
@@ -243,13 +243,14 @@ class Kernel:
                 "CPUQuota": 50000,
                 "CPUPeriod": 100000,
                 'LogConfig': LOG_CONFIG,
+                'Runtime': config.get_container_runtime(),
             }
         }
         docker = aiodocker.Docker()
         try:
             image_config = (await docker.images.inspect(image))['Config']
-            config['Cmd'] = command or (image_config.get('Entrypoint') or []) + (args or image_config.get('Cmd') or [])
-            return await docker.containers.create(config=config)
+            options['Cmd'] = command or (image_config.get('Entrypoint') or []) + (args or image_config.get('Cmd') or [])
+            return await docker.containers.create(config=options)
         except BaseException:
             await docker.close()
             raise

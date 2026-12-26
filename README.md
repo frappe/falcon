@@ -370,6 +370,9 @@ Falcon runs the code of anyone who can reach it. Copy `config_sample.yml`, point
 * `api_key` - callers of `/exec` and `/runtimes` must then send it. Web pages use the
   websocket, which only checks the site a page claims to be on.
 * `max_runs` - how many programs may run at the same time.
+* `container_runtime: runsc` - runs the programs under
+  [gVisor](https://gvisor.dev/docs/user_guide/install/), so that they do not share the
+  kernel of the host.
 
 Falcon does not limit how often one caller may run code. Do that in the proxy in front of
 it. A program may run for 15 seconds, so a caller that starts `max_runs / 15` endless
