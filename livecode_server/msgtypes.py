@@ -25,7 +25,10 @@ class ExecMessage:
         self.code_filename = data.get('code_filename')
         self.files = data.get('files') or []
         self.env = data.get('env') or {}
+        # replaces what the image runs
         self.command = data.get('command')
+        # passed to what the image runs
+        self.args = data.get('args') or []
         self.validate()
 
     def validate(self):
@@ -37,6 +40,8 @@ class ExecMessage:
             check_filename(self.code_filename)
         if self.command and not is_list_of(self.command, str):
             raise InvalidMessage("command must be a list of strings")
+        if not is_list_of(self.args, str):
+            raise InvalidMessage("args must be a list of strings")
         if not isinstance(self.env, dict):
             raise InvalidMessage("env must be an object")
         if not is_list_of(self.files, dict):

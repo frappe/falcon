@@ -176,7 +176,7 @@ async def runtime_exec(request):
                 {"filename": name, "contents": _decode(await f.read())}
                 for name, f in form.items()
                 if isinstance(f, UploadFile)],
-            "command": args
+            "args": args
         })
     else:
         code_bytes = await request.body()
@@ -185,7 +185,7 @@ async def runtime_exec(request):
             "runtime": runtime,
             "code": code,
             "env": env,
-            "command": args
+            "args": args
         })
 
     k = Kernel(runtime)

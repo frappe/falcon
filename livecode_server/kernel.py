@@ -53,7 +53,8 @@ class Kernel:
 
             container = await self.create_container(
                 image=kspec['image'],
-                command=msg.command or kspec['command'],
+                command=msg.command,
+                args=msg.args or kspec['command'],
                 run_dir=run_dir,
                 env=msg.env,
                 memory=kspec.get('memory', DEFAULT_MEMORY))
@@ -161,7 +162,7 @@ class Kernel:
         target.write_text(contents)
         target.chmod(0o644)
 
-    async def create_container(self, image, command, run_dir, env, memory=DEFAULT_MEMORY):
+    async def create_container(self, image, command, args, run_dir, env, memory=DEFAULT_MEMORY):
         docker = aiodocker.Docker()
         print('== creating a container ==')
         # The runner must stay sealed off: no network (exercises read their
@@ -174,7 +175,7 @@ class Kernel:
         # runs its binary from there. Rust does so from /app.
         env_entries = [f'{k}={v}' for k, v in env.items()]
         config = {
-            'Cmd': command,
+            'Cmd': args,
             'Image': image,
             'User': '65534:65534',
             'Env': ["PYTHONUNBUFFERED=1", "PYTHONDONTWRITEBYTECODE=1", "HOME=/tmp"] + env_entries,
@@ -200,4 +201,7 @@ class Kernel:
                 "CPUPeriod": 100000,
             }
         }
+        if command:
+            # The images have an entrypoint, which would take the command as its arguments.
+            config.update(Entrypoint=command, Cmd=[])
         return await docker.containers.create(config=config)

@@ -19,6 +19,7 @@ LOCAL_ORIGIN = {"origin": "http://localhost:8000"}
     {"runtime": "python", "code": "\ud800"},
     {"runtime": "python", "code": "", "command": "ls"},
     {"runtime": "python", "code": "", "command": [1]},
+    {"runtime": "python", "code": "", "args": "x"},
     {"runtime": "python", "code": "", "env": ["A=1"]},
     {"runtime": "python", "code": "", "files": {"filename": "a"}},
     {"runtime": "python", "code": "", "files": ["a"]},
