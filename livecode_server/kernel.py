@@ -2,6 +2,7 @@
 """
 import aiodocker
 from pathlib import Path
+import os
 import tempfile
 import json
 from .msgtypes import ExecMessage
@@ -9,6 +10,13 @@ from . import config
 
 # Megabytes a run may use, unless its runtime sets `memory`.
 DEFAULT_MEMORY = 100
+
+# The writable directories of a run are in memory and count as memory it uses. Docker
+# defaults to noexec, but Go and Rust run what they compile from there.
+TMPFS = 'rw,exec,nosuid,mode=1777,size=64m'
+
+# The submission is copied, so that a program can change its files but not the server's.
+START_COMMAND = ['sh', '-c', 'cp -r /submission/. /app/ && exec "$@"', 'sh']
 
 class Kernel:
     def __init__(self, runtime):
@@ -20,7 +28,7 @@ class Kernel:
         kspec = config.get_runtime(self.runtime)
         code_filename = msg.code_filename or kspec['code_filename']
         with tempfile.TemporaryDirectory() as root:
-            self.root = root
+            os.chmod(root, 0o755)  # the program runs as another user
             if msg.code:
                 self.save_file(root, code_filename, msg.code)
 
@@ -30,7 +38,7 @@ class Kernel:
             container = await self.start_container(
                 image=kspec['image'],
                 command=msg.command,
-                args=msg.args or kspec['command'],
+                args=msg.args or kspec.get('command'),
                 root=root,
                 env=msg.env,
                 memory=kspec.get('memory', DEFAULT_MEMORY))
@@ -85,29 +93,38 @@ class Kernel:
             yield remaining
 
     def save_file(self, root, filename, contents):
-        Path(root, filename).write_text(contents)
+        path = Path(root, filename)
+        path.write_text(contents)
+        path.chmod(0o644)
 
     async def start_container(self, image, command, args, root, env, memory=DEFAULT_MEMORY):
         docker = aiodocker.Docker()
         print('== starting a container ==')
-        # command = ["timeout", "10"] + command
+        image_config = (await docker.images.inspect(image))['Config']
         env_entries = [f'{k}={v}' for k, v in env.items()]
         config = {
-            'Cmd': args,
+            'Entrypoint': START_COMMAND,
+            'Cmd': command or (image_config.get('Entrypoint') or []) + (args or image_config.get('Cmd') or []),
             'Image': image,
-            'Env': ["PYTHONUNBUFFERED=1", "PYTHONDONTWRITEBYTECODE=1"] + env_entries,
+            'User': '65534:65534',
+            # Go keeps its build cache in HOME
+            'Env': ["PYTHONUNBUFFERED=1", "PYTHONDONTWRITEBYTECODE=1", "HOME=/tmp"] + env_entries,
             'HostConfig': {
                 'Binds': [
-                    root + ":/app"
+                    root + ":/submission:ro"
                 ],
+                'Tmpfs': {'/app': TMPFS, '/tmp': TMPFS},
+                'ReadonlyRootfs': True,
+                'NetworkMode': 'none',
+                'CapDrop': ['ALL'],
+                'SecurityOpt': ['no-new-privileges'],
+                'PidsLimit': 256,  # a Go build alone peaks near 75
                 "Memory": memory*1024*1024,
+                "MemorySwap": memory*1024*1024,
                 "CPUQuota": 50000,
                 "CPUPeriod": 100000,
             }
         }
-        if command:
-            # The entrypoint of the image would take the command as its arguments.
-            config.update(Entrypoint=command, Cmd=[])
         container = await docker.containers.create(
             config=config
         )
