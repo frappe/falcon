@@ -210,7 +210,6 @@ async def livecode_exec(request):
     async def process():
         async for msg in k.execute(exec_msg):
             if raw:
-                print(msg)
                 yield json.dumps(msg) + "\n"
             else:
                 if msg['msgtype'] == 'write':

@@ -1,9 +1,12 @@
 """livecode kernel to execute code in a sandbox.
 """
+import asyncio
 import aiodocker
+from contextlib import asynccontextmanager
 from pathlib import Path
 import os
 import tempfile
+import time
 import json
 from .msgtypes import ExecMessage
 from . import config
@@ -11,12 +14,41 @@ from . import config
 # Megabytes a run may use, unless its runtime sets `memory`.
 DEFAULT_MEMORY = 100
 
+# Seconds a program may run.
+RUN_TIMEOUT = 15
+
+# The status of a program that was killed.
+KILLED = 137
+
+# The status of `timeout`, which some images use to stop a program before RUN_TIMEOUT.
+TIMED_OUT = 124
+
+# Seconds to wait before another attempt at killing or removing a container.
+RETRY_DELAY = 1
+
+# The result of a run is worth more than its container, so this ends at some point.
+DELETE_ATTEMPTS = 5
+
+# Characters a program may print before it is killed.
+MAX_OUTPUT = 5_000_000
+
+# Lines too, as docker needs 80 bytes or more for each and drops the oldest once its log is full.
+MAX_LINES = 100_000
+
+# Docker writes the output to the server's disk, also what Falcon has not read yet.
+LOG_CONFIG = {'Type': 'json-file', 'Config': {'max-size': '50m', 'max-file': '2'}}
+
 # The writable directories of a run are in memory and count as memory it uses. Docker
 # defaults to noexec, but Go and Rust run what they compile from there.
 TMPFS = 'rw,exec,nosuid,mode=1777,size=64m'
 
 # The submission is copied, so that a program can change its files but not the server's.
-START_COMMAND = ['sh', '-c', 'cp -r /submission/. /app/ && exec "$@"', 'sh']
+# Its own timeout ends the program when Falcon itself is gone and can not kill it.
+START_COMMAND = ['sh', '-c', f'cp -r /submission/. /app/ && exec timeout -s KILL {RUN_TIMEOUT + 5} "$@"', 'sh']
+
+class TooMuchOutput(Exception):
+    """Raised when a program printed more than MAX_OUTPUT or MAX_LINES."""
+
 
 class Kernel:
     def __init__(self, runtime):
@@ -25,86 +57,118 @@ class Kernel:
     async def execute(self, msg: ExecMessage):
         """Executes the code and yields the messages whenever something is printed by that code.
         """
+        async with self.new_container(msg) as container:
+            await container.start()
+            # The log stays open until the program ends, so the clock runs beside it.
+            watchdog = asyncio.create_task(self.kill_after(container, RUN_TIMEOUT))
+            end = time.monotonic() + RUN_TIMEOUT
+            try:
+                try:
+                    # TODO: read stdout and stderr seperately
+                    async for line in self.read_docker_log_lines(container):
+                        if line.startswith("--MSG--"):
+                            json_message = line[len("--MSG--"):].strip()
+                            msg = json.loads(json_message)
+                            # ignore bad cases
+                            if "msgtype" not in msg:
+                                # TODO: print a warning message
+                                continue
+                        else:
+                            msg = dict(msgtype="write", file="stdout", data=line)
+                        yield msg
+                    status = (await container.wait())['StatusCode']
+                    if status == TIMED_OUT or (status == KILLED and time.monotonic() >= end):
+                        yield dict(msgtype="write", file="stderr", data="\nStopped: the program ran too long.\n")
+                except TooMuchOutput:
+                    # Removing the container kills the program, if it did not end by itself.
+                    status = KILLED
+                    yield dict(msgtype="write", file="stderr", data="\nStopped: the program printed too much.\n")
+            finally:
+                watchdog.cancel()
+        yield {"msgtype": "exitstatus", "exitstatus": status}
+
+    @asynccontextmanager
+    async def new_container(self, msg):
+        """Gives a container for the message, and removes it and its files afterwards."""
         kspec = config.get_runtime(self.runtime)
-        code_filename = msg.code_filename or kspec['code_filename']
         with tempfile.TemporaryDirectory() as root:
             os.chmod(root, 0o755)  # the program runs as another user
             if msg.code:
-                self.save_file(root, code_filename, msg.code)
+                self.save_file(root, msg.code_filename or kspec['code_filename'], msg.code)
 
             for f in msg.files:
                 self.save_file(root, f['filename'], f['contents'])
 
-            container = await self.start_container(
+            # Shielded, as a creation that is cut off can leave a container nobody knows of.
+            creation = asyncio.create_task(self.create_container(
                 image=kspec['image'],
                 command=msg.command,
                 args=msg.args or kspec.get('command'),
                 root=root,
                 env=msg.env,
-                memory=kspec.get('memory', DEFAULT_MEMORY))
-
-            # TODO: read stdout and stderr seperately
+                memory=kspec.get('memory', DEFAULT_MEMORY)))
             try:
-                async for line in self.read_docker_log_lines(container):
-                    if line.startswith("--MSG--"):
-                        json_message = line[len("--MSG--"):].strip()
-                        msg = json.loads(json_message)
-                        # ignore bad cases
-                        if "msgtype" not in msg:
-                            # TODO: print a warning message
-                            continue
-                    else:
-                        msg = dict(msgtype="write", file="stdout", data=line)
-                    yield msg
+                yield await asyncio.shield(creation)
             finally:
-                status = await container.wait()
-                yield {"msgtype": "exitstatus", "exitstatus": status['StatusCode']}
-                await container.delete()
+                await asyncio.shield(self.remove_container(creation))
 
-    async def read_docker_log_lines(self, container, max_line_length=1000000):
-        """Reads the docker log line by line.
+    async def remove_container(self, creation):
+        await asyncio.wait([creation])
+        if creation.exception():
+            return
+        container = creation.result()
+        try:
+            for _ in range(DELETE_ATTEMPTS):
+                try:
+                    return await container.delete(force=True)
+                except Exception as e:
+                    print(f"Could not remove container {container.id}: {e}", flush=True)
+                    await asyncio.sleep(RETRY_DELAY)
+        finally:
+            await container.docker.close()
+
+    async def kill_after(self, container, seconds):
+        """Kills the container, trying again until it is cancelled because the run ended."""
+        await asyncio.sleep(seconds)
+        while True:
+            try:
+                return await container.kill()
+            except Exception as e:
+                print(f"Could not kill container {container.id}: {e}", flush=True)
+                await asyncio.sleep(RETRY_DELAY)
+
+    async def read_docker_log_lines(self, container):
+        """Reads the docker log line by line, up to MAX_OUTPUT and MAX_LINES.
 
         When a line is longer, the docker api gives the line in chunks.
         This function combines the chunks into a line and returns one
         line at a time as an generator.
-
-        Also includes a protection against very long lines. if a line
-        has more than max_line_length (default 1 million), reading
-        is aborted and no further data is read.
         """
-        logs = container.log(stdout=True, stderr=True, follow=True)
-
-        remaining = ""
-
-        async for line in logs:
-            line = remaining + line
-            remaining = ""
-
+        printed = lines = 0
+        line = ""
+        async for chunk in container.log(stdout=True, stderr=True, follow=True):
+            printed += len(chunk)
+            lines += 1
+            if printed > MAX_OUTPUT or lines > MAX_LINES:
+                raise TooMuchOutput
+            line += chunk
             if line.endswith("\n"):
                 yield line
-            else:
-                # protection against very large images
-                # stop reading further when the line has more than max_line_length
-                if len(line) > max_line_length:
-                    return
-                remaining = line
+                line = ""
 
-        if remaining:
-            yield remaining
+        if line:
+            yield line
 
     def save_file(self, root, filename, contents):
         path = Path(root, filename)
         path.write_text(contents)
         path.chmod(0o644)
 
-    async def start_container(self, image, command, args, root, env, memory=DEFAULT_MEMORY):
-        docker = aiodocker.Docker()
-        print('== starting a container ==')
-        image_config = (await docker.images.inspect(image))['Config']
+    async def create_container(self, image, command, args, root, env, memory=DEFAULT_MEMORY):
+        print('== creating a container ==')
         env_entries = [f'{k}={v}' for k, v in env.items()]
         config = {
             'Entrypoint': START_COMMAND,
-            'Cmd': command or (image_config.get('Entrypoint') or []) + (args or image_config.get('Cmd') or []),
             'Image': image,
             'User': '65534:65534',
             # Go keeps its build cache in HOME
@@ -114,6 +178,7 @@ class Kernel:
                     root + ":/submission:ro"
                 ],
                 'Tmpfs': {'/app': TMPFS, '/tmp': TMPFS},
+                'Init': True,  # the timeout of Alpine can not kill the first process of a container
                 'ReadonlyRootfs': True,
                 'NetworkMode': 'none',
                 'CapDrop': ['ALL'],
@@ -123,10 +188,14 @@ class Kernel:
                 "MemorySwap": memory*1024*1024,
                 "CPUQuota": 50000,
                 "CPUPeriod": 100000,
+                'LogConfig': LOG_CONFIG,
             }
         }
-        container = await docker.containers.create(
-            config=config
-        )
-        await container.start()
-        return container
+        docker = aiodocker.Docker()
+        try:
+            image_config = (await docker.images.inspect(image))['Config']
+            config['Cmd'] = command or (image_config.get('Entrypoint') or []) + (args or image_config.get('Cmd') or [])
+            return await docker.containers.create(config=config)
+        except BaseException:
+            await docker.close()
+            raise

@@ -1,10 +1,15 @@
 """What a submission can do from inside a real container."""
+import asyncio
 import json
 from unittest.mock import patch
 
+import pytest
 from aiodocker.images import DockerImages
 from starlette.testclient import TestClient
 
+from livecode_server import kernel
+from livecode_server.kernel import Kernel
+from livecode_server.msgtypes import ExecMessage
 from livecode_server.server import app
 
 
@@ -53,3 +58,34 @@ print(os.access("/submission", os.W_OK), os.statvfs("/submission").f_flag & os.S
 print([m.split()[2] for m in open("/proc/mounts") if m.split()[1] == "/app"])
 """, files=[{"filename": "notes.txt", "contents": "text"}])
     assert output == "text and more\nFalse 1\n['tmpfs']\n"
+
+
+@pytest.mark.parametrize("code", ["while True: os.write(1, bytes(2**20))", "while True: os.write(1, b'x\\n' * 2**10)"],
+                         ids=["one line", "short lines"])
+def test_run_that_prints_without_end_is_killed(monkeypatch, code):
+    monkeypatch.setattr(kernel, "MAX_LINES", 5000)
+    output, exit_status = run_python(f"import os\n{code}")
+    assert "printed too much" in output
+    assert exit_status == 137
+
+
+@pytest.mark.parametrize("runtime", ["python", "rust"])  # Debian and Alpine
+def test_program_ends_without_falcon(runtime):
+    """The container is started and then left alone, as when Falcon is killed."""
+    async def scenario():
+        message = ExecMessage({"runtime": runtime, "command": ["sleep", "60"]})
+        async with Kernel(runtime).new_container(message) as container:
+            await container.start()
+            return await container.wait(timeout=10)
+
+    command = [part.replace(f"KILL {kernel.RUN_TIMEOUT + 5} ", "KILL 1 ") for part in kernel.START_COMMAND]
+    with patch.object(kernel, "START_COMMAND", command):
+        assert asyncio.run(scenario())["StatusCode"] in (124, 137)  # depends on the version of timeout
+
+
+def test_output_on_the_disk_of_the_server_is_limited():
+    async def get_log_config():
+        async with Kernel("python").new_container(ExecMessage({"runtime": "python"})) as container:
+            return (await container.show())["HostConfig"]["LogConfig"]
+
+    assert asyncio.run(get_log_config()) == kernel.LOG_CONFIG
