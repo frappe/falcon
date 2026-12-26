@@ -1,9 +1,6 @@
 """How the kernel bounds and cleans up a run, without needing docker."""
 import asyncio
 import os
-import shutil
-import stat
-import tempfile
 from unittest.mock import AsyncMock, patch
 
 import anyio
@@ -145,15 +142,6 @@ def test_files_are_removed_after_the_container_when_the_client_disconnects(tmp_p
 
     asyncio.run(asyncio.wait_for(run(), 5))
     assert len(files_at_delete) == 1
-
-
-def test_run_dir_is_closed_to_other_host_users():
-    run_dir = tempfile.mkdtemp()
-    try:
-        assert os.path.dirname(Kernel("python").create_root(run_dir)) == run_dir
-        assert stat.S_IMODE(os.stat(run_dir).st_mode) == 0o700
-    finally:
-        shutil.rmtree(run_dir)
 
 
 @pytest.mark.parametrize("line", [

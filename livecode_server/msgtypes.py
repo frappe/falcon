@@ -5,6 +5,10 @@ from pathlib import Path
 from . import config
 
 
+# Each file is a mount of its own.
+MAX_FILES = 100
+
+
 class InvalidMessage(ValueError):
     """A request that can not be run, with the reason to give to its sender."""
 
@@ -37,6 +41,8 @@ class ExecMessage:
             raise InvalidMessage("env must be an object")
         if not is_list_of(self.files, dict):
             raise InvalidMessage("files must be a list of objects")
+        if len(self.files) > MAX_FILES:
+            raise InvalidMessage(f"at most {MAX_FILES} files are allowed")
         for f in self.files:
             check_filename(f.get('filename'))
             check_text("contents of a file", f.get('contents'))

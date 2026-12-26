@@ -32,3 +32,27 @@ import os
 print(os.getuid(), os.listdir("/sys/class/net"), os.access("/opt", os.W_OK))
 """)
     assert output == "65534 ['lo'] False\n"
+
+
+def test_run_cannot_write_to_the_host():
+    """Only the submitted files come from the host, and those are read-only."""
+    output, _ = run_python("""
+mounts = [line.split() for line in open("/proc/mounts")]
+print([(m[1], m[3].split(",")[0]) for m in mounts if m[1].startswith("/app") and m[2] != "tmpfs"])
+print([m[2] for m in mounts if m[1] == "/app"])
+""")
+    assert output == "[('/app/main.py', 'ro')]\n['tmpfs']\n"
+
+
+def test_run_that_fills_its_directory_gets_an_error():
+    output, _ = run_python("""
+import os
+os.mkdir("new")
+try:
+    with open("new/big", "wb") as f:
+        for _ in range(80):
+            f.write(bytes(2**20))
+except OSError as e:
+    print(e.strerror)
+""")
+    assert output == "No space left on device\n"
