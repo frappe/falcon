@@ -212,6 +212,9 @@ class LiveCodeEditor {
         var func = this.options.onMessage[msg.msgtype];
         func(this, msg)
       }
+      else if (msg.msgtype == 'error') {
+        this.writeOutput(msg.error + "\n");
+      }
     }
   }
 
