@@ -17,7 +17,7 @@ def test_exec_answers_400(filename, as_code):
         data["files"] = [{"filename": filename, "contents": ""}]
     response = TestClient(app).post("/exec", json=data)
     assert response.status_code == 400
-    assert response.text.startswith("invalid filename")
+    assert "filename" in response.text
 
 
 def test_runtime_exec_answers_400():

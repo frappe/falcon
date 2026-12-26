@@ -17,7 +17,7 @@ import shlex
 
 from .kernel import Kernel
 from .utils import templates_dir, static_dir, codemirror_dir
-from .msgtypes import ExecMessage, InvalidFilename
+from .msgtypes import ExecMessage, InvalidMessage
 from .origin import is_allowed_origin
 from . import config
 
@@ -43,8 +43,7 @@ class LiveCode(WebSocketEndpoint):
     async def on_receive(self, ws, msg):
         """This function is called whenever a message is received from the client.
         """
-        # TODO: validate the msg
-        msgtype = msg.get("msgtype")
+        msgtype = msg.get("msgtype") if isinstance(msg, dict) else None
         if msgtype == "ping":
             await self.on_ping(ws, msg)
         elif msgtype == "quit":
@@ -52,7 +51,7 @@ class LiveCode(WebSocketEndpoint):
         elif msgtype == "exec":
             try:
                 exec_msg = ExecMessage(msg)
-            except InvalidFilename as e:
+            except InvalidMessage as e:
                 await ws.send_json({"msgtype": "error", "error": str(e)})
                 await ws.close()
                 return
@@ -74,7 +73,7 @@ class LiveCode(WebSocketEndpoint):
         await ws.close()
 
     async def on_unknown_message(self, ws, msg):
-        msgtype = msg.get("msgtype")
+        msgtype = msg.get("msgtype") if isinstance(msg, dict) else None
         await ws.send_json({
             "msgtype": "error",
             "error": f"Unknown message type: {msgtype}",
@@ -102,17 +101,29 @@ async def check_access(request):
 def _get_runtime_env(request):
     if 'x-falcon-env' in request.headers:
         value = request.headers['x-falcon-env']
-        env = dict(kv.split("=", 1) for kv in value.split())
+        try:
+            env = dict(kv.split("=", 1) for kv in value.split())
+        except ValueError:
+            raise InvalidMessage("X-Falcon-Env must hold NAME=value pairs") from None
     else:
         env = {}
     if "x-falcon-mode" in request.headers:
         env['FALCON_MODE'] = request.headers['x-falcon-mode']
     return env
 
+def _decode(contents):
+    try:
+        return contents.decode("utf-8")
+    except UnicodeDecodeError:
+        raise InvalidMessage("code must be valid utf-8") from None
+
 def _get_runtime_args(request):
     args = request.headers.get("X-falcon-args")
     if args:
-        return shlex.split(args)
+        try:
+            return shlex.split(args)
+        except ValueError as e:
+            raise InvalidMessage(f"X-Falcon-Args can not be read: {e}") from None
     else:
         return []
 
@@ -126,21 +137,21 @@ async def runtime_exec(request):
     if not config.has_runtime(runtime):
         return PlainTextResponse(status_code=404)
 
-    if "multipart/form-data" in request.headers['content-type']:
+    if "multipart/form-data" in request.headers.get('content-type', ''):
         form = await request.form()
         exec_msg = ExecMessage({
             "runtime": runtime,
             "env": env,
             "code": "",
             "files": [
-                {"filename": name, "contents": (await f.read()).decode("utf-8")}
+                {"filename": name, "contents": _decode(await f.read())}
                 for name, f in form.items()
                 if isinstance(f, UploadFile)],
             "command": args
         })
     else:
         code_bytes = await request.body()
-        code = code_bytes.decode('utf-8')
+        code = _decode(code_bytes)
         exec_msg = ExecMessage({
             "runtime": runtime,
             "code": code,
@@ -172,7 +183,10 @@ async def livecode_exec(request):
     """Simple API endpoint to execute code and get all the output in the response.
     """
     await check_access(request)
-    data = await request.json()
+    try:
+        data = await request.json()
+    except (ValueError, RecursionError):
+        raise InvalidMessage("the body must be JSON") from None
     exec_msg = ExecMessage(data)
     k = Kernel(exec_msg.runtime)
 
@@ -190,7 +204,7 @@ async def livecode_exec(request):
 
     return StreamingResponse(process(), media_type='text/plain')
 
-async def invalid_filename(request, exc):
+async def invalid_message(request, exc):
     return PlainTextResponse(str(exc), status_code=400)
 
 middleware = [
@@ -209,4 +223,4 @@ app = Starlette(
         Mount('/static', app=StaticFiles(directory=static_dir), name="static"),
     ],
     middleware=middleware,
-    exception_handlers={InvalidFilename: invalid_filename})
+    exception_handlers={InvalidMessage: invalid_message})
