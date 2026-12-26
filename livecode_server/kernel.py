@@ -66,16 +66,7 @@ class Kernel:
                 try:
                     # TODO: read stdout and stderr seperately
                     async for line in self.read_docker_log_lines(container):
-                        if line.startswith("--MSG--"):
-                            json_message = line[len("--MSG--"):].strip()
-                            msg = json.loads(json_message)
-                            # ignore bad cases
-                            if "msgtype" not in msg:
-                                # TODO: print a warning message
-                                continue
-                        else:
-                            msg = dict(msgtype="write", file="stdout", data=line)
-                        yield msg
+                        yield self.parse_line(line)
                     status = (await container.wait())['StatusCode']
                     if status == TIMED_OUT or (status == KILLED and time.monotonic() >= end):
                         yield dict(msgtype="write", file="stderr", data="\nStopped: the program ran too long.\n")
@@ -136,6 +127,21 @@ class Kernel:
             except Exception as e:
                 print(f"Could not kill container {container.id}: {e}", flush=True)
                 await asyncio.sleep(RETRY_DELAY)
+
+    def parse_line(self, line):
+        """Returns the message a line of output stands for, such as one to draw something.
+
+        Only the kernel reports output and the exit status, so a line that
+        claims to do that is plain output, like one that can not be read.
+        """
+        if line.startswith("--MSG--"):
+            try:
+                msg = json.loads(line[len("--MSG--"):])
+            except (ValueError, RecursionError):
+                msg = None
+            if isinstance(msg, dict) and msg.get("msgtype") not in (None, "write", "exitstatus"):
+                return msg
+        return dict(msgtype="write", file="stdout", data=line)
 
     async def read_docker_log_lines(self, container):
         """Reads the docker log line by line, up to MAX_OUTPUT and MAX_LINES.

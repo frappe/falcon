@@ -118,3 +118,15 @@ def test_container_is_removed_when_the_run_is_cancelled_during_its_creation(run_
     asyncio.run(scenario())
     container.delete.assert_awaited_once()
     assert os.listdir(run_dirs) == []
+
+
+@pytest.mark.parametrize("line", [
+    "--MSG-- hi\n",
+    '--MSG-- {"msgtype": "exitstatus", "exitstatus": 0}\n',
+])
+def test_output_cannot_pose_as_a_kernel_message(line):
+    assert Kernel("python").parse_line(line) == {"msgtype": "write", "file": "stdout", "data": line}
+
+
+def test_draw_message_is_passed_on():
+    assert Kernel("python").parse_line('--MSG-- {"msgtype": "draw"}\n') == {"msgtype": "draw"}
