@@ -8,12 +8,15 @@ from starlette.responses import StreamingResponse, PlainTextResponse
 from starlette.routing import Route, WebSocketRoute, Mount
 from starlette.templating import Jinja2Templates
 from starlette.staticfiles import StaticFiles
+from starlette.websockets import WebSocketDisconnect
 from starlette.middleware import Middleware
 from starlette.middleware.cors import CORSMiddleware
+import asyncio
 import hmac
 import json
 import time
 import shlex
+from contextlib import aclosing, suppress
 
 from .kernel import Kernel
 from .utils import templates_dir, static_dir, codemirror_dir
@@ -30,6 +33,11 @@ class LiveCode(WebSocketEndpoint):
     """The websocket endpoint for livecode.
     """
     encoding = 'json'
+
+    async def dispatch(self):
+        # A client that leaves during a run is no error.
+        with suppress(WebSocketDisconnect):
+            await super().dispatch()
 
     async def on_connect(self, ws):
         origin = ws.headers.get("origin", "")
@@ -67,10 +75,31 @@ class LiveCode(WebSocketEndpoint):
         await ws.close()
 
     async def on_exec(self, ws, msg: ExecMessage):
-        k = Kernel(msg.runtime)
-        async for kmsg in k.execute(msg):
-            await ws.send_json(kmsg)
+        """Runs the code, and stops it as soon as the client is gone."""
+        run = asyncio.create_task(self.send_output(ws, msg))
+        gone = asyncio.create_task(self.wait_for_disconnect(ws))
+        try:
+            await asyncio.wait([run, gone], return_when=asyncio.FIRST_COMPLETED)
+            if not run.done():
+                raise WebSocketDisconnect(gone.result())
+            run.result()
+        finally:
+            run.cancel()
+            gone.cancel()
+            await asyncio.wait([run, gone])
         await ws.close()
+
+    async def send_output(self, ws, msg):
+        async with aclosing(Kernel(msg.runtime).execute(msg)) as messages:
+            async for kmsg in messages:
+                await ws.send_json(kmsg)
+
+    async def wait_for_disconnect(self, ws):
+        """Returns the close code. Messages that arrive during a run are ignored."""
+        while True:
+            message = await ws.receive()
+            if message["type"] == "websocket.disconnect":
+                return message.get("code") or 1000
 
     async def on_unknown_message(self, ws, msg):
         msgtype = msg.get("msgtype") if isinstance(msg, dict) else None
