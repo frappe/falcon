@@ -16,7 +16,7 @@ import httpx
 from urllib.parse import urlsplit
 from .kernel import Kernel
 from .utils import templates_dir, static_dir, codemirror_dir
-from .msgtypes import ExecMessage
+from .msgtypes import ExecMessage, InvalidFilename
 from . import config
 
 templates = Jinja2Templates(directory=templates_dir)
@@ -82,7 +82,13 @@ class LiveCode(WebSocketEndpoint):
         elif msgtype == "quit":
             await self.on_quit(ws, msg)
         elif msgtype == "exec":
-            await self.on_exec(ws, ExecMessage(msg))
+            try:
+                exec_msg = ExecMessage(msg)
+            except InvalidFilename as e:
+                await ws.send_json({"msgtype": "error", "error": str(e)})
+                await ws.close()
+                return
+            await self.on_exec(ws, exec_msg)
         else:
             await self.on_unknown_message(ws, msg)
 
@@ -197,6 +203,9 @@ async def livecode_exec(request):
 
     return StreamingResponse(process(), media_type='text/plain')
 
+async def invalid_filename(request, exc):
+    return PlainTextResponse(str(exc), status_code=400)
+
 middleware = [
     Middleware(CORSMiddleware,
         allow_origins=['*'],
@@ -212,4 +221,5 @@ app = Starlette(
         Mount('/static/codemirror', app=StaticFiles(directory=codemirror_dir), name="codemirror"),
         Mount('/static', app=StaticFiles(directory=static_dir), name="static"),
     ],
-    middleware=middleware)
+    middleware=middleware,
+    exception_handlers={InvalidFilename: invalid_filename})

@@ -7,7 +7,6 @@ process cap. A run that outlives RUN_TIMEOUT is killed from here.
 """
 import asyncio
 import aiodocker
-from contextlib import contextmanager
 from pathlib import Path
 import os
 import shutil
@@ -22,6 +21,9 @@ DEFAULT_MEMORY = 100
 # Seconds a run may take, above the in-container `timeout` some runtimes have.
 RUN_TIMEOUT = 15
 
+# Seconds to wait before another attempt at killing a run.
+KILL_RETRY_DELAY = 1
+
 
 class Kernel:
     def __init__(self, runtime):
@@ -32,7 +34,10 @@ class Kernel:
         """
         kspec = config.get_runtime(self.runtime)
         code_filename = msg.code_filename or kspec['code_filename']
-        with self.run_dir() as root:
+        run_dir = tempfile.mkdtemp()
+        container = None
+        try:
+            root = self.create_root(run_dir)
             if msg.code:
                 self.save_file(root, code_filename, msg.code)
 
@@ -45,52 +50,57 @@ class Kernel:
                 root=root,
                 env=msg.env,
                 memory=kspec.get('memory', DEFAULT_MEMORY))
+            await container.start()
 
+            # The log stream stays open until the container exits, so the
+            # clock has to run beside it.
+            watchdog = asyncio.create_task(self.kill_after(container, RUN_TIMEOUT))
             try:
-                await container.start()
-                # The log stream stays open until the container exits, so the
-                # clock has to run beside it.
-                watchdog = asyncio.create_task(self.kill_after(container, RUN_TIMEOUT))
-                try:
-                    # TODO: read stdout and stderr seperately
-                    async for line in self.read_docker_log_lines(container):
-                        yield self.parse_line(line)
-                    status = await container.wait()
-                finally:
-                    watchdog.cancel()
+                # TODO: read stdout and stderr seperately
+                async for line in self.read_docker_log_lines(container):
+                    yield self.parse_line(line)
+                status = await container.wait()
             finally:
-                # Shielded, so that a client that disconnects cannot leave the
-                # container behind.
-                await asyncio.shield(self.remove_container(container))
-            yield {"msgtype": "exitstatus", "exitstatus": status['StatusCode']}
-
-    @contextmanager
-    def run_dir(self):
-        """Creates the dir that is mounted at /app for one run.
-
-        It is world-writable for the container user, so it sits in a 0700
-        parent that keeps other users of the host out.
-        """
-        parent = tempfile.mkdtemp()
-        try:
-            root = os.path.join(parent, "app")
-            os.mkdir(root)
-            os.chmod(root, 0o777)
-            yield root
+                watchdog.cancel()
         finally:
-            # A submission can leave directories only the container user may
-            # empty. That must not fail the run.
-            shutil.rmtree(parent, ignore_errors=True)
+            # Shielded, so that a client that disconnects cannot stop the cleanup.
+            await asyncio.shield(self.clean_up(container, run_dir))
+        yield {"msgtype": "exitstatus", "exitstatus": status['StatusCode']}
+
+    def create_root(self, run_dir):
+        """Creates the dir that is mounted at /app.
+
+        It is world-writable for the container user. The run dir around it is
+        0700, which keeps other users of the host out.
+        """
+        root = os.path.join(run_dir, "app")
+        os.mkdir(root)
+        os.chmod(root, 0o777)
+        return root
 
     async def kill_after(self, container, seconds):
+        """Kills the container, trying again until it is cancelled because the run ended."""
         await asyncio.sleep(seconds)
-        await container.kill()
+        while True:
+            try:
+                return await container.kill()
+            except Exception as e:
+                print(f"Could not kill container {container.id}: {e}", flush=True)
+                await asyncio.sleep(KILL_RETRY_DELAY)
 
-    async def remove_container(self, container):
+    async def clean_up(self, container, run_dir):
+        """Removes the container first, as a running program can still write files."""
         try:
-            await container.delete(force=True)
+            if container:
+                try:
+                    await container.delete(force=True)
+                finally:
+                    await container.docker.close()
         finally:
-            await container.docker.close()
+            # A submission can leave directories only the container user may
+            # empty. That must not fail the run. In a thread, as there can be
+            # enough files to hold up every other run.
+            await asyncio.to_thread(shutil.rmtree, run_dir, ignore_errors=True)
 
     def parse_line(self, line):
         """Returns the message a line of output stands for.
@@ -101,7 +111,7 @@ class Kernel:
         if line.startswith("--MSG--"):
             try:
                 msg = json.loads(line[len("--MSG--"):])
-            except ValueError:
+            except (ValueError, RecursionError):
                 msg = None
             # only the kernel reports output and the exit status
             if isinstance(msg, dict) and msg.get("msgtype") not in (None, "write", "exitstatus"):

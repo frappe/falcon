@@ -1,9 +1,12 @@
 """How the kernel bounds and cleans up a run, without needing docker."""
 import asyncio
 import os
+import shutil
 import stat
+import tempfile
 from unittest.mock import AsyncMock, patch
 
+import anyio
 import pytest
 
 from livecode_server import kernel
@@ -19,6 +22,7 @@ class FakeContainer:
         self.docker = AsyncMock()
         self.killed = asyncio.Event()
         self.deleted = False
+        self.id = "fake"
 
     async def log(self, **kwargs):
         for line in self.lines:
@@ -84,15 +88,67 @@ def test_file_outside_the_run_dir_is_refused(tmp_path, filename):
         Kernel("python").save_file(tmp_path, filename, "")
 
 
+def test_kill_is_tried_again_when_it_fails():
+    async def run():
+        container = FakeContainer()
+        kill = container.kill
+        attempts = []
+
+        async def flaky_kill():
+            attempts.append(1)
+            if len(attempts) == 1:
+                raise RuntimeError("docker is busy")
+            await kill()
+
+        container.kill = flaky_kill
+        create, messages = execute(container)
+        with create, patch.object(kernel, "RUN_TIMEOUT", 0.01), \
+                patch.object(kernel, "KILL_RETRY_DELAY", 0.01, create=True):
+            return [m async for m in messages]
+
+    messages = asyncio.run(asyncio.wait_for(run(), 5))
+    assert messages == [{"msgtype": "exitstatus", "exitstatus": 137}]
+
+
+def test_files_are_removed_after_the_container_when_the_client_disconnects(tmp_path, monkeypatch):
+    """A program that still runs could write more files after the removal."""
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
+    files_at_delete = []
+
+    class WritingContainer(FakeContainer):
+        async def delete(self, force=False):
+            await asyncio.sleep(0.01)
+            files_at_delete.extend(os.listdir(tmp_path))
+            self.deleted = True
+
+    async def run():
+        container = WritingContainer(lines=["hello\n"])
+        create, messages = execute(container)
+        # starlette cancels a response this way when its client is gone
+        with create, anyio.CancelScope() as scope:
+            await messages.__anext__()
+            scope.cancel()
+            await messages.aclose()
+        while not container.deleted or os.listdir(tmp_path):
+            await asyncio.sleep(0.01)
+
+    asyncio.run(asyncio.wait_for(run(), 5))
+    assert len(files_at_delete) == 1
+
+
 def test_run_dir_is_closed_to_other_host_users():
-    with Kernel("python").run_dir() as root:
-        assert stat.S_IMODE(os.stat(os.path.dirname(root)).st_mode) == 0o700
-    assert not os.path.exists(os.path.dirname(root))
+    run_dir = tempfile.mkdtemp()
+    try:
+        assert os.path.dirname(Kernel("python").create_root(run_dir)) == run_dir
+        assert stat.S_IMODE(os.stat(run_dir).st_mode) == 0o700
+    finally:
+        shutil.rmtree(run_dir)
 
 
 @pytest.mark.parametrize("line", [
     "--MSG-- hi\n",
     "--MSG-- [1]\n",
+    pytest.param("--MSG--" + "[" * 200000, id="deeply nested"),
     '--MSG-- {"msgtype": "write"}\n',
     '--MSG-- {"msgtype": "exitstatus", "exitstatus": 0}\n',
 ])

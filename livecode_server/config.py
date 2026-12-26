@@ -18,7 +18,9 @@ DEFAULT_CONFIG = {
         "javascript": {
             "image": "frappedevs/falcon-javascript:latest",
             "command": [],
-            "code_filename": "main.js"
+            "code_filename": "main.js",
+            # Node alone takes much of the default 100 MB.
+            "memory": 256
         },
         "rust": {
             "image": "fossunited/falcon-rust",

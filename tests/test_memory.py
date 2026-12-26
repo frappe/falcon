@@ -39,5 +39,9 @@ def test_a_run_gets_100_mb():
     assert memory_for("python") == 100
 
 
+def test_javascript_gets_room_for_node():
+    assert memory_for("javascript") == 256
+
+
 def test_rust_gets_room_for_its_compiler():
     assert memory_for("rust") == 256
