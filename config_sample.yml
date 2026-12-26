@@ -2,6 +2,11 @@
 #
 # copy this file as config.yml and set env var FALCON_CONFIG_FILE=config.yml
 #
+# Web pages that may run code. Frappe sites and local development always may. Add a
+# site here when its address is private, as Falcon does not contact those.
+# allowed_origins:
+#   - https://learn.internal.example
+
 runtimes:
   # You can add a new runtime by adding an entry with the runtime name as key and
   # the value containing these three keys. A fourth key, memory, sets how many
