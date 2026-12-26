@@ -15,12 +15,11 @@ import asyncio
 import json
 import time
 import shlex
-import httpx
 from contextlib import aclosing, suppress
-from urllib.parse import urlsplit
 from .kernel import Kernel
 from .utils import templates_dir, static_dir, codemirror_dir
 from .msgtypes import ExecMessage, InvalidMessage
+from .origin import is_allowed_origin
 from . import config
 
 # Bytes of a request. It is read into memory before the run gets its turn.
@@ -30,40 +29,6 @@ templates = Jinja2Templates(directory=templates_dir)
 
 async def home(request):
     return templates.TemplateResponse(request, 'index.html')
-
-async def is_allowed_origin(origin):
-    """Local development, Falcon's own demo and Frappe sites may run code."""
-    if ":8000" in origin or ":8080" in origin or "falcon.frappe.io" in origin:
-        return True
-    if not origin.startswith("http"):
-        return False
-    if is_frappe_cloud_address(origin):
-        return True
-
-    try:
-        async with httpx.AsyncClient(timeout=3) as client:
-            response = await client.get(origin)
-    except Exception as e:
-        print(f"Error validating origin {origin}: {e}", flush=True)
-        return False
-
-    if is_frappe_site(response.headers):
-        return True
-    print(f"Rejected origin {origin}, server header: {response.headers.get('server', '')}", flush=True)
-    return False
-
-def is_frappe_cloud_address(origin):
-    """Every Frappe Cloud v2 site has an address like acme.bom.frappe.cloud."""
-    try:
-        host = urlsplit(origin).hostname or ""
-    except ValueError:
-        return False
-    return host.endswith(".frappe.cloud")
-
-def is_frappe_site(headers):
-    """Frappe Cloud v1 names itself in the Server header. Behind another proxy, such as a site
-    on its own domain, that header is the proxy's and Frappe's request id is what is left."""
-    return "Frappe Cloud" in headers.get("server", "") or "x-frappe-request-id" in headers
 
 async def run_while_connected(run, receive):
     """Returns what the run returns, and stops it when the client leaves before that."""

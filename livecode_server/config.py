@@ -64,3 +64,7 @@ def get_runtime(name):
 
 def has_runtime(name):
     return get_runtime(name) is not None
+
+def get_allowed_origins():
+    """Web pages that may run code, next to the ones Falcon trusts by itself."""
+    return [origin.rstrip("/") for origin in CONFIG.get("allowed_origins") or []]
