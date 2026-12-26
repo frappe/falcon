@@ -360,6 +360,15 @@ $ curl -Fmain.py=@main.py -F test_main.py=test_main.py -H 'X-FALCON-MODE: test' 
 * `X-FALCON-MODE` - `exec` or `test`
 * `X-FALCON-ARGS` - command-line arguments passed
 * `X-FALCON-ENV` - space separated env variables 'FOO=bar X=1'
+* `Authorization` - `Bearer <key>`, when the server has an `api_key`
+
+## Running It in Production
+
+Falcon runs the code of anyone who can reach it. Copy `config_sample.yml`, point
+`FALCON_CONFIG_FILE` to the copy, and set at least:
+
+* `api_key` - callers of `/exec` and `/runtimes` must then send it. Web pages use the
+  websocket, which only checks the site a page claims to be on.
 
 ## LICENSE
 

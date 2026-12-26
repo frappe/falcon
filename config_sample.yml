@@ -2,6 +2,11 @@
 #
 # copy this file as config.yml and set env var FALCON_CONFIG_FILE=config.yml
 #
+# Secret that callers of /exec and /runtimes must send, as "Authorization: Bearer <key>".
+# It does not cover the websocket, as a web page cannot keep a secret. A script that
+# claims to be a trusted page can still run code there.
+# api_key: change-me
+
 # Web pages that may run code. Frappe sites and local development always may. Add a
 # site here when its address is private, as Falcon does not contact those.
 # allowed_origins:

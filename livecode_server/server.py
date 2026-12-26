@@ -3,6 +3,7 @@
 from starlette.applications import Starlette
 from starlette.datastructures import UploadFile
 from starlette.endpoints import WebSocketEndpoint
+from starlette.exceptions import HTTPException
 from starlette.requests import ClientDisconnect
 from starlette.responses import StreamingResponse, PlainTextResponse
 from starlette.routing import Route, WebSocketRoute, Mount
@@ -12,6 +13,7 @@ from starlette.websockets import WebSocketDisconnect
 from starlette.middleware import Middleware
 from starlette.middleware.cors import CORSMiddleware
 import asyncio
+import hmac
 import json
 import time
 import shlex
@@ -111,6 +113,23 @@ class LiveCode(WebSocketEndpoint):
         })
 
 
+async def check_access(request):
+    """Refuses a request to run code that comes from an unknown caller.
+
+    A browser always names the page a POST comes from, so other websites are
+    refused even without a key. Other programs can claim any origin, so only
+    the key keeps those out.
+    """
+    api_key = config.get_api_key()
+    if api_key:
+        given = request.headers.get("authorization", "")
+        if not hmac.compare_digest(given.encode(), f"Bearer {api_key}".encode()):
+            raise HTTPException(401, "a valid API key is required")
+        return
+    origin = request.headers.get("origin")
+    if origin is not None and not await is_allowed_origin(origin):
+        raise HTTPException(403, "this website may not run code")
+
 def _get_runtime_env(request):
     if 'x-falcon-env' in request.headers:
         value = request.headers['x-falcon-env']
@@ -141,6 +160,7 @@ def _get_runtime_args(request):
         return []
 
 async def runtime_exec(request):
+    await check_access(request)
     t0 = time.time()
     runtime = request.path_params['runtime']
     env = _get_runtime_env(request)
@@ -206,6 +226,7 @@ class RunResponse(StreamingResponse):
 async def livecode_exec(request):
     """Simple API endpoint to execute code and get all the output in the response.
     """
+    await check_access(request)
     try:
         data = await request.json()
     except (ValueError, RecursionError):

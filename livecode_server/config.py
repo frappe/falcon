@@ -50,7 +50,11 @@ DEFAULT_CONFIG = {
 def read_config():
     config_file = os.getenv("FALCON_CONFIG_FILE")
     if config_file:
-        return yaml.safe_load(open(config_file))
+        config = yaml.safe_load(open(config_file))
+        if "api_key" in config and not (isinstance(config["api_key"], str) and len(config["api_key"]) >= 32):
+            raise ValueError("api_key must be a text of 32 characters or more. Create one with: "
+                             "openssl rand -hex 32. Or remove the line to run without a key.")
+        return config
     else:
         return {}
 
@@ -64,6 +68,10 @@ def get_runtime(name):
 
 def has_runtime(name):
     return get_runtime(name) is not None
+
+def get_api_key():
+    """Secret that callers of the HTTP endpoints must send, or None to not ask for one."""
+    return CONFIG.get("api_key")
 
 def get_allowed_origins():
     """Web pages that may run code, next to the ones Falcon trusts by itself."""
