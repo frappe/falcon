@@ -29,7 +29,8 @@ class Kernel:
 
             container = await self.start_container(
                 image=kspec['image'],
-                command=msg.command or kspec['command'],
+                command=msg.command,
+                args=msg.args or kspec['command'],
                 root=root,
                 env=msg.env,
                 memory=kspec.get('memory', DEFAULT_MEMORY))
@@ -86,13 +87,13 @@ class Kernel:
     def save_file(self, root, filename, contents):
         Path(root, filename).write_text(contents)
 
-    async def start_container(self, image, command, root, env, memory=DEFAULT_MEMORY):
+    async def start_container(self, image, command, args, root, env, memory=DEFAULT_MEMORY):
         docker = aiodocker.Docker()
         print('== starting a container ==')
         # command = ["timeout", "10"] + command
         env_entries = [f'{k}={v}' for k, v in env.items()]
         config = {
-            'Cmd': command,
+            'Cmd': args,
             'Image': image,
             'Env': ["PYTHONUNBUFFERED=1", "PYTHONDONTWRITEBYTECODE=1"] + env_entries,
             'HostConfig': {
@@ -104,6 +105,9 @@ class Kernel:
                 "CPUPeriod": 100000,
             }
         }
+        if command:
+            # The entrypoint of the image would take the command as its arguments.
+            config.update(Entrypoint=command, Cmd=[])
         container = await docker.containers.create(
             config=config
         )

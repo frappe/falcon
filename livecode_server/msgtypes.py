@@ -10,4 +10,7 @@ class ExecMessage:
         self.code_filename = data.get('code_filename')
         self.files = data.get('files') or []
         self.env = data.get('env') or {}
+        # replaces what the image runs
         self.command = data.get('command')
+        # passed to what the image runs
+        self.args = data.get('args') or []

@@ -232,6 +232,8 @@ supported fields:
 runtime [required] - execution runtime to use
 code [required] - the code to execute
 env [optional] - environment variables specified as an object
+args [optional] - list of arguments to pass to the program
+command [optional] - command to run instead of the one of the runtime, as a list
 timeout [optional] - timeout in milliseconds
 ```
 
