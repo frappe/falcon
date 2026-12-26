@@ -3,16 +3,20 @@
 from starlette.applications import Starlette
 from starlette.datastructures import UploadFile
 from starlette.endpoints import WebSocketEndpoint
+from starlette.requests import ClientDisconnect
 from starlette.responses import StreamingResponse, PlainTextResponse
 from starlette.routing import Route, WebSocketRoute, Mount
 from starlette.templating import Jinja2Templates
 from starlette.staticfiles import StaticFiles
+from starlette.websockets import WebSocketDisconnect
 from starlette.middleware import Middleware
 from starlette.middleware.cors import CORSMiddleware
+import asyncio
 import json
 import time
 import shlex
 import httpx
+from contextlib import aclosing, suppress
 from urllib.parse import urlsplit
 from .kernel import Kernel
 from .utils import templates_dir, static_dir, codemirror_dir
@@ -61,10 +65,34 @@ def is_frappe_site(headers):
     on its own domain, that header is the proxy's and Frappe's request id is what is left."""
     return "Frappe Cloud" in headers.get("server", "") or "x-frappe-request-id" in headers
 
+async def run_while_connected(run, receive):
+    """Returns what the run returns, and stops it when the client leaves before that."""
+    run = asyncio.create_task(run)
+    gone = asyncio.create_task(wait_for_disconnect(receive))
+    try:
+        await asyncio.wait([run, gone], return_when=asyncio.FIRST_COMPLETED)
+        if not run.done():
+            raise ClientDisconnect
+        return run.result()
+    finally:
+        run.cancel()
+        gone.cancel()
+        await asyncio.wait([run, gone])
+
+async def wait_for_disconnect(receive):
+    """Messages that arrive during a run are ignored."""
+    while (await receive())["type"] not in ("websocket.disconnect", "http.disconnect"):
+        pass
+
 class LiveCode(WebSocketEndpoint):
     """The websocket endpoint for livecode.
     """
     encoding = 'json'
+
+    async def dispatch(self):
+        # A client that leaves during a run is no error.
+        with suppress(ClientDisconnect, WebSocketDisconnect):
+            await super().dispatch()
 
     async def on_connect(self, ws):
         origin = ws.headers.get("origin", "")
@@ -100,10 +128,14 @@ class LiveCode(WebSocketEndpoint):
         await ws.close()
 
     async def on_exec(self, ws, msg: ExecMessage):
-        k = Kernel(msg.runtime)
-        async for kmsg in k.execute(msg):
-            await ws.send_json(kmsg)
+        """Runs the code, and stops it as soon as the client is gone."""
+        await run_while_connected(self.send_output(ws, msg), ws.receive)
         await ws.close()
+
+    async def send_output(self, ws, msg):
+        async with aclosing(Kernel(msg.runtime).execute(msg)) as messages:
+            async for kmsg in messages:
+                await ws.send_json(kmsg)
 
     async def on_unknown_message(self, ws, msg):
         msgtype = msg.get("msgtype") if isinstance(msg, dict) else None
@@ -178,14 +210,15 @@ async def runtime_exec(request):
     async def process():
         output = []
         exit_status = -1
-        async for msg in k.execute(exec_msg):
-            if msg['msgtype'] == 'write':
-                output.append(msg['data'])
-            elif msg['msgtype'] == 'exitstatus':
-                exit_status = msg['exitstatus']
+        async with aclosing(k.execute(exec_msg)) as messages:
+            async for msg in messages:
+                if msg['msgtype'] == 'write':
+                    output.append(msg['data'])
+                elif msg['msgtype'] == 'exitstatus':
+                    exit_status = msg['exitstatus']
         return exit_status, "".join(output)
 
-    exit_status, output = await process()
+    exit_status, output = await run_while_connected(process(), request.receive)
     t1 = time.time()
     dt = t1-t0
     headers = {
@@ -193,6 +226,17 @@ async def runtime_exec(request):
         "X-Falcon-Time-Taken": str(dt)
     }
     return PlainTextResponse(output, media_type="text/plain", headers=headers)
+
+class RunResponse(StreamingResponse):
+    """Ends the run together with the response, also when the client left."""
+    async def __call__(self, scope, receive, send):
+        with suppress(ClientDisconnect):
+            await run_while_connected(self.run(send), receive)
+
+    async def run(self, send):
+        # Not super().__call__, which stops the run again and again and so cuts off its cleanup.
+        async with aclosing(self.body_iterator):
+            await self.stream_response(send)
 
 async def livecode_exec(request):
     """Simple API endpoint to execute code and get all the output in the response.
@@ -208,17 +252,22 @@ async def livecode_exec(request):
     raw = data.get("raw_output")
 
     async def process():
-        async for msg in k.execute(exec_msg):
-            if raw:
-                yield json.dumps(msg) + "\n"
-            else:
-                if msg['msgtype'] == 'write':
-                    yield msg['data']
+        async with aclosing(k.execute(exec_msg)) as messages:
+            async for msg in messages:
+                if raw:
+                    yield json.dumps(msg) + "\n"
+                else:
+                    if msg['msgtype'] == 'write':
+                        yield msg['data']
 
-    return StreamingResponse(process(), media_type='text/plain')
+    return RunResponse(process(), media_type='text/plain')
 
 async def invalid_message(request, exc):
     return PlainTextResponse(str(exc), status_code=400)
+
+async def client_left(request, exc):
+    """Ends the request without an error in the log. Nobody gets this answer."""
+    return PlainTextResponse(status_code=499)
 
 middleware = [
     Middleware(CORSMiddleware,
@@ -236,4 +285,4 @@ app = Starlette(
         Mount('/static', app=StaticFiles(directory=static_dir), name="static"),
     ],
     middleware=middleware,
-    exception_handlers={InvalidMessage: invalid_message})
+    exception_handlers={InvalidMessage: invalid_message, ClientDisconnect: client_left})
