@@ -15,6 +15,7 @@ from starlette.middleware.cors import CORSMiddleware
 import asyncio
 import hmac
 import json
+import jwt
 import time
 import shlex
 from contextlib import aclosing, suppress
@@ -64,7 +65,8 @@ class LiveCode(WebSocketEndpoint):
     async def on_connect(self, ws):
         origin = ws.headers.get("origin", "")
         print(f"Incoming origin: {origin}", flush=True)
-        if await is_allowed_origin(origin):
+        # With an API key, the token of each run decides instead.
+        if config.get_api_key() or await is_allowed_origin(origin):
             await ws.accept()
             await ws.send_json({"msgtype": "welcome", "message": "welcome to livecode"})
         else:
@@ -80,6 +82,7 @@ class LiveCode(WebSocketEndpoint):
             await self.on_quit(ws, msg)
         elif msgtype == "exec":
             try:
+                check_token(msg.get("token"))
                 await self.on_exec(ws, ExecMessage(msg))
             except (InvalidMessage, Busy) as e:
                 await ws.send_json({"msgtype": "error", "error": str(e)})
@@ -112,6 +115,19 @@ class LiveCode(WebSocketEndpoint):
             "msg": msg
         })
 
+
+def check_token(token):
+    """Refuses a session to run code without a token that is signed with the API key.
+
+    A web page cannot keep the key itself, so its server gives it a token that expires soon.
+    """
+    api_key = config.get_api_key()
+    if not api_key:
+        return
+    try:
+        jwt.decode(token, api_key, algorithms=["HS256"], options={"require": ["exp"]})
+    except (jwt.InvalidTokenError, ValueError):
+        raise InvalidMessage("a valid token is required") from None
 
 async def check_access(request):
     """Refuses a request to run code that comes from an unknown caller.

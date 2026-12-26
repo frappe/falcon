@@ -3,8 +3,8 @@
 # copy this file as config.yml and set env var FALCON_CONFIG_FILE=config.yml
 #
 # Secret that callers of /exec and /runtimes must send, as "Authorization: Bearer <key>".
-# It does not cover the websocket, as a web page cannot keep a secret. A script that
-# claims to be a trusted page can still run code there.
+# Web pages must send a token that their server signed with it, see the README. Without a
+# key, anyone who can reach Falcon can run code there. Create one with: openssl rand -hex 32
 # api_key: change-me
 
 # How many programs may run at the same time, for each worker process of Falcon. Five

@@ -7,6 +7,7 @@
 //    base_url: "http://livecode.example.com/",
 //    runtime: "python",
 //    code: "print('hello, world!')",
+//    token: "...", // when the server has an API key, see the README
 //    onMessage: (msg) => console.log(msg)
 //  })
 class LiveCodeSession {
@@ -18,6 +19,7 @@ class LiveCodeSession {
     this.files = options.files || [];
     this.env = options.env || {};
     this.command = options.command || null;
+    this.token = options.token || null;
     this.onMessage = options.onMessage || null;
 
     this.ws = this.createWebSocket();
@@ -27,7 +29,8 @@ class LiveCodeSession {
       "code": this.code,
       "files": this.files,
       "env": this.env,
-      "command": this.command
+      "command": this.command,
+      "token": this.token
     })
   }
 

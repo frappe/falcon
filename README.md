@@ -239,6 +239,7 @@ code [required] - the code to execute
 env [optional] - environment variables specified as an object
 args [optional] - list of arguments to pass to the program
 command [optional] - command to run instead of the one of the runtime, as a list
+token [optional] - needed when the server has an API key, see "Running It in Production"
 ```
 
 Example:
@@ -367,12 +368,24 @@ $ curl -Fmain.py=@main.py -F test_main.py=test_main.py -H 'X-FALCON-MODE: test' 
 Falcon runs the code of anyone who can reach it. Copy `config_sample.yml`, point
 `FALCON_CONFIG_FILE` to the copy, and set at least:
 
-* `api_key` - callers of `/exec` and `/runtimes` must then send it. Web pages use the
-  websocket, which only checks the site a page claims to be on.
+* `api_key` - callers of `/exec` and `/runtimes` must then send it, and web pages need a
+  token, see below. Without it, the websocket only checks the site a page claims to be on.
 * `max_runs` - how many programs may run at the same time.
 * `container_runtime: runsc` - runs the programs under
   [gVisor](https://gvisor.dev/docs/user_guide/install/), so that they do not share the
   kernel of the host.
+
+A web page cannot keep the key, so its server signs a token for it, a
+[JWT](https://jwt.io) that expires soon:
+
+```python
+token = jwt.encode({"exp": time.time() + 60}, api_key, algorithm="HS256")
+```
+
+The page sends it with every run on the websocket, as `token` next to `code` in the `exec`
+message. With `livecode.js`, pass a new one as the `token` option of each `LiveCodeSession`.
+`LiveCodeEditor`, which the demo page of Falcon uses, has no token, so it cannot run code on
+a server with a key.
 
 Falcon does not limit how often one caller may run code. Do that in the proxy in front of
 it. A program may run for 15 seconds, so a caller that starts `max_runs / 15` endless
