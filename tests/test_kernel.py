@@ -88,6 +88,17 @@ def test_file_outside_the_run_dir_is_refused(tmp_path, filename):
         Kernel("python").save_file(tmp_path, filename, "")
 
 
+def test_run_that_prints_too_much_is_killed():
+    async def run():
+        create, messages = execute(FakeContainer(lines=["12345\n"] * 100))
+        with create, patch.object(kernel, "MAX_OUTPUT", 12, create=True):
+            return [m async for m in messages]
+
+    messages = asyncio.run(asyncio.wait_for(run(), 5))
+    assert [m.get("file") for m in messages] == ["stdout", "stdout", "stderr", None]
+    assert messages[-1] == {"msgtype": "exitstatus", "exitstatus": 137}
+
+
 def test_kill_is_tried_again_when_it_fails():
     async def run():
         container = FakeContainer()

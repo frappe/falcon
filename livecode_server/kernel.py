@@ -21,6 +21,11 @@ DEFAULT_MEMORY = 100
 # Seconds a run may take, above the in-container `timeout` some runtimes have.
 RUN_TIMEOUT = 15
 
+# Characters a run may print. A run that prints more is killed.
+MAX_OUTPUT = 5_000_000
+
+OUTPUT_LIMIT_MESSAGE = "\nStopped: the program printed too much.\n"
+
 # Seconds to wait before another attempt at killing a run.
 KILL_RETRY_DELAY = 1
 
@@ -57,7 +62,14 @@ class Kernel:
             watchdog = asyncio.create_task(self.kill_after(container, RUN_TIMEOUT))
             try:
                 # TODO: read stdout and stderr seperately
+                printed = 0
                 async for line in self.read_docker_log_lines(container):
+                    printed += len(line)
+                    if printed > MAX_OUTPUT:
+                        watchdog.cancel()
+                        watchdog = asyncio.create_task(self.kill_after(container, 0))
+                        yield dict(msgtype="write", file="stderr", data=OUTPUT_LIMIT_MESSAGE)
+                        break
                     yield self.parse_line(line)
                 status = await container.wait()
             finally:
