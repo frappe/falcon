@@ -2,6 +2,10 @@
 #
 # copy this file as config.yml and set env var FALCON_CONFIG_FILE=config.yml
 #
+# Secret that callers of /exec and /runtimes must send, as "Authorization: Bearer <key>".
+# Without it, anyone who can reach Falcon can run code there.
+# api_key: change-me
+
 # Web pages that may run code. Frappe sites and local development always may. Add a
 # site here when its address is private, as Falcon does not contact those.
 # allowed_origins:

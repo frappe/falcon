@@ -65,6 +65,10 @@ def get_runtime(name):
 def has_runtime(name):
     return get_runtime(name) is not None
 
+def get_api_key():
+    """Secret that callers of the HTTP endpoints must send, or None to not ask for one."""
+    return CONFIG.get("api_key")
+
 def get_allowed_origins():
     """Web pages that may run code, next to the ones Falcon trusts by itself."""
     return CONFIG.get("allowed_origins") or []
