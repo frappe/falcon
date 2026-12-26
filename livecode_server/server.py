@@ -19,6 +19,9 @@ from .utils import templates_dir, static_dir, codemirror_dir
 from .msgtypes import ExecMessage, InvalidMessage
 from . import config
 
+# Bytes of a request. It is read into memory before the run gets its turn.
+MAX_REQUEST = 10_000_000
+
 templates = Jinja2Templates(directory=templates_dir)
 
 async def home(request):
@@ -227,8 +230,8 @@ middleware = [
 app = Starlette(
     routes=[
         Route('/', home),
-        Route('/exec', livecode_exec, methods=['POST']),
-        Route('/runtimes/{runtime}', runtime_exec, methods=['POST']),
+        Route('/exec', livecode_exec, methods=['POST'], max_body_size=MAX_REQUEST),
+        Route('/runtimes/{runtime}', runtime_exec, methods=['POST'], max_body_size=MAX_REQUEST),
         WebSocketRoute("/livecode", LiveCode),
         Mount('/static/codemirror', app=StaticFiles(directory=codemirror_dir), name="codemirror"),
         Mount('/static', app=StaticFiles(directory=static_dir), name="static"),

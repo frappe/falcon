@@ -36,10 +36,15 @@ $ make setup
 Step 4: Start the falcon server
 
 ```
-$ uvicorn livecode_server.server:app
+$ uvicorn livecode_server.server:app --ws-per-message-deflate false --ws-max-size 10000000
 INFO:     Uvicorn running on http://127.0.0.1:8000 (Press CTRL+C to quit)
 ...
 ```
+
+Always pass these two options. Without them, one client can stop the server for everyone
+else with small messages that become very large once they are decompressed. If you can not
+change the start command, set `UVICORN_WS_PER_MESSAGE_DEFLATE=false` and
+`UVICORN_WS_MAX_SIZE=10000000` in its environment instead.
 
 Step 5: visit the webapp at <http://127.0.0.1:8000/>.
 

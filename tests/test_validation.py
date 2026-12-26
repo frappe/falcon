@@ -3,7 +3,7 @@ import pytest
 from starlette.testclient import TestClient
 
 from livecode_server.msgtypes import ExecMessage
-from livecode_server.server import app
+from livecode_server.server import MAX_REQUEST, app
 
 
 @pytest.mark.parametrize("reason, data", [
@@ -25,3 +25,9 @@ def test_optional_fields_may_be_null_as_the_javascript_client_sends_them():
     message = ExecMessage({"runtime": "python", "code": None, "code_filename": None,
                            "files": None, "env": None, "command": None})
     assert (message.files, message.env, message.command) == ([], {}, None)
+
+
+@pytest.mark.parametrize("path", ["/exec", "/runtimes/python"])
+def test_request_that_is_too_large_is_refused(path):
+    chunks = (b"x" * 100_000 for _ in range(MAX_REQUEST // 100_000 + 1))
+    assert TestClient(app).post(path, content=chunks).status_code == 413

@@ -1,4 +1,4 @@
-starlette
+starlette>=1.6.0  # for max_body_size
 aiofiles
 uvicorn[standard]
 Jinja2
