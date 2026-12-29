@@ -8,6 +8,8 @@ from livecode_server.msgtypes import ExecMessage
 
 class FinishedContainer:
     """A container that printed nothing and exited."""
+    start = AsyncMock()
+    docker = AsyncMock()
     def log(self, **kwargs):
         async def lines():
             return
@@ -17,17 +19,17 @@ class FinishedContainer:
     async def wait(self):
         return {"StatusCode": 0}
 
-    async def delete(self):
+    async def delete(self, force=False):
         pass
 
 
 def memory_for(runtime):
     async def run():
-        start = AsyncMock(return_value=FinishedContainer())
-        with patch.object(Kernel, "start_container", start):
+        create = AsyncMock(return_value=FinishedContainer())
+        with patch.object(Kernel, "create_container", create):
             async for _ in Kernel(runtime).execute(ExecMessage({"runtime": runtime, "code": ""})):
                 pass
-        return start.call_args.kwargs["memory"]
+        return create.call_args.kwargs["memory"]
 
     return asyncio.run(run())
 

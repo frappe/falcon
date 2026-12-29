@@ -18,7 +18,9 @@ DEFAULT_CONFIG = {
         "javascript": {
             "image": "frappedevs/falcon-javascript:latest",
             "command": [],
-            "code_filename": "main.js"
+            "code_filename": "main.js",
+            # Node alone takes much of the default 100 MB.
+            "memory": 256
         },
         "rust": {
             "image": "fossunited/falcon-rust",
@@ -48,7 +50,13 @@ DEFAULT_CONFIG = {
 def read_config():
     config_file = os.getenv("FALCON_CONFIG_FILE")
     if config_file:
-        return yaml.safe_load(open(config_file))
+        config = yaml.safe_load(open(config_file))
+        if "api_key" in config and not (isinstance(config["api_key"], str) and len(config["api_key"]) >= 32):
+            raise ValueError("api_key must be a text of 32 characters or more. Create one with: "
+                             "openssl rand -hex 32. Or remove the line to run without a key.")
+        if "max_runs" in config and not (isinstance(config["max_runs"], int) and config["max_runs"] > 0):
+            raise ValueError("max_runs must be a number above 0. Set one, or remove the line to use the default.")
+        return config
     else:
         return {}
 
@@ -62,3 +70,19 @@ def get_runtime(name):
 
 def has_runtime(name):
     return get_runtime(name) is not None
+
+def get_max_runs():
+    """How many programs may run at the same time. Each gets half a CPU."""
+    return CONFIG.get("max_runs", 4 * (os.cpu_count() or 1))
+
+def get_container_runtime():
+    """The OCI runtime of the containers, such as runsc, or "" for the default of docker."""
+    return CONFIG.get("container_runtime") or ""
+
+def get_api_key():
+    """Secret that callers must send, or sign a token with, or None to not ask for one."""
+    return CONFIG.get("api_key")
+
+def get_allowed_origins():
+    """Web pages that may run code, next to the ones Falcon trusts by itself."""
+    return [origin.rstrip("/") for origin in CONFIG.get("allowed_origins") or []]

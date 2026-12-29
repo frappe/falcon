@@ -8,7 +8,7 @@ It uses websockets for bidrectional communication and can support interactive ap
 
 Falcon runs on any unix computer and the following software are required.
 
-* Python 3
+* Python 3.11 or newer
 * Docker
 
 ## The Setup
@@ -36,10 +36,15 @@ $ make setup
 Step 4: Start the falcon server
 
 ```
-$ uvicorn livecode_server.server:app
+$ uvicorn livecode_server.server:app --ws-per-message-deflate false --ws-max-size 10000000
 INFO:     Uvicorn running on http://127.0.0.1:8000 (Press CTRL+C to quit)
 ...
 ```
+
+Always pass these two options. Without them, one client can stop the server for everyone
+else with small messages that become very large once they are decompressed. If you can not
+change the start command, set `UVICORN_WS_PER_MESSAGE_DEFLATE=false` and
+`UVICORN_WS_MAX_SIZE=10000000` in its environment instead.
 
 Step 5: visit the webapp at <http://127.0.0.1:8000/>.
 
@@ -232,7 +237,9 @@ supported fields:
 runtime [required] - execution runtime to use
 code [required] - the code to execute
 env [optional] - environment variables specified as an object
-timeout [optional] - timeout in milliseconds
+args [optional] - list of arguments to pass to the program
+command [optional] - command to run instead of the one of the runtime, as a list
+token [optional] - needed when the server has an API key, see "Running It in Production"
 ```
 
 Example:
@@ -241,8 +248,7 @@ Example:
 {
   "msgtype": "exec",
   "runtime": "python",
-  "code": "print('hello, world!')",
-  "timeout": 5000
+  "code": "print('hello, world!')"
 }
 ```
 
@@ -355,6 +361,69 @@ $ curl -Fmain.py=@main.py -F test_main.py=test_main.py -H 'X-FALCON-MODE: test' 
 * `X-FALCON-MODE` - `exec` or `test`
 * `X-FALCON-ARGS` - command-line arguments passed
 * `X-FALCON-ENV` - space separated env variables 'FOO=bar X=1'
+* `Authorization` - `Bearer <key>`, when the server has an `api_key`
+
+## Running It in Production
+
+Falcon runs the code of anyone who can reach it. Copy `config_sample.yml`, point
+`FALCON_CONFIG_FILE` to the copy, and set at least:
+
+* `api_key` - callers of `/exec` and `/runtimes` must then send it, and web pages need a
+  token, see below. Without it, the websocket only checks the site a page claims to be on.
+* `max_runs` - how many programs may run at the same time.
+* `container_runtime: runsc` - runs the programs under
+  [gVisor](https://gvisor.dev/docs/user_guide/install/), so that they do not share the
+  kernel of the host.
+
+A web page cannot keep the key, so its server signs a token for it, a
+[JWT](https://jwt.io) that expires soon:
+
+```python
+token = jwt.encode({"exp": time.time() + 60}, api_key, algorithm="HS256")
+```
+
+The page sends it with every run on the websocket, as `token` next to `code` in the `exec`
+message. With `livecode.js`, pass a new one as the `token` option of each `LiveCodeSession`.
+`LiveCodeEditor`, which the demo page of Falcon uses, has no token, so it cannot run code on
+a server with a key.
+
+Falcon does not limit how often one caller may run code. Do that in the proxy in front of
+it. A program may run for 15 seconds, so a caller that starts `max_runs / 15` endless
+programs a second keeps everyone else out. Stay well below that rate for each address. An
+LMS server needs a higher one, as it sends the runs of all its learners, up to 5 at once for
+each submission. For example in nginx, for `max_runs: 16`:
+
+```
+# The addresses of your LMS servers.
+geo $is_lms {
+    default 0;
+    203.0.113.7 1;
+}
+
+# A request with an empty key is not counted.
+map $is_lms $lms { 0 ""; 1 $binary_remote_addr; }
+map $is_lms $other { 0 $binary_remote_addr; 1 ""; }
+limit_req_zone $lms zone=lms:10m rate=20r/s;
+limit_req_zone $other zone=other:10m rate=30r/m;
+
+server {
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+
+    location / {
+        proxy_pass http://127.0.0.1:8010;
+    }
+    location ~ ^/(exec|livecode|runtimes/) {
+        limit_req zone=lms burst=100 nodelay;
+        limit_req zone=other burst=10 nodelay;
+        proxy_pass http://127.0.0.1:8010;
+    }
+}
+```
+
+The learners of one school often share an address, and the browser of each one connects to
+`/livecode` by itself. Raise the second rate together with `max_runs` when they get refused.
 
 ## LICENSE
 

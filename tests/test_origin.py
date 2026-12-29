@@ -1,4 +1,7 @@
 """Who may open a livecode session: decided from the page the request comes from."""
+import asyncio
+import socket
+from contextlib import contextmanager
 from unittest.mock import patch
 
 import httpx
@@ -6,14 +9,27 @@ import pytest
 from starlette.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
+from livecode_server import config, origin
 from livecode_server.server import app
 
 WELCOME = {"msgtype": "welcome", "message": "welcome to livecode"}
 
 
-def site(headers=None, error=None):
-    """Stands in for the site an origin points to."""
+@pytest.fixture(autouse=True)
+def nothing_remembered():
+    origin.remembered.clear()
+
+
+@contextmanager
+def site(headers=None, error=None, addresses=("93.184.215.14",)):
+    """Stands in for the site an origin points to, and yields the requests it got."""
+    requests = []
+
+    async def getaddrinfo(self, host, port, **kwargs):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, 0)) for address in addresses]
+
     def answer(request):
+        requests.append(request)
         if error:
             raise error
         return httpx.Response(200, headers=headers or {})
@@ -22,7 +38,9 @@ def site(headers=None, error=None):
         return AsyncClient(transport=httpx.MockTransport(answer), **kwargs)
 
     AsyncClient = httpx.AsyncClient
-    return patch("livecode_server.server.httpx.AsyncClient", client)
+    with patch.object(httpx, "AsyncClient", client), \
+            patch.object(asyncio.BaseEventLoop, "getaddrinfo", getaddrinfo):
+        yield requests
 
 
 def connect(origin):
@@ -50,15 +68,27 @@ def test_frappe_site_behind_another_proxy_is_welcome():
         assert connect("https://learn.acme.example") == WELCOME
 
 
+def test_frappe_site_is_asked_again_only_after_a_while():
+    with site({"server": "Frappe Cloud"}) as requests:
+        connect("https://learn.acme.example")
+        connect("https://learn.acme.example")
+        assert len(requests) == 1
+        origin.remembered["https://learn.acme.example"] = 0
+        connect("https://learn.acme.example")
+        assert len(requests) == 2
+
+
 def test_other_website_is_refused():
     with site({"server": "nginx"}):
         assert_refused("https://blog.example")
 
 
-def test_address_that_only_looks_like_frappe_cloud_is_checked_like_any_other():
+def test_address_that_only_looks_trusted_is_checked_like_any_other():
     with site({"server": "nginx"}):
         assert_refused("https://frappe.cloud.blog.example")
         assert_refused("https://blog.example/?x=.frappe.cloud")
+        assert_refused("https://falcon.frappe.io.blog.example")
+        assert_refused("http://blog.example:8000")
 
 
 def test_site_that_does_not_answer_is_refused():
@@ -69,4 +99,72 @@ def test_site_that_does_not_answer_is_refused():
 def test_origin_that_is_not_a_web_address_is_refused():
     assert_refused("file://")
     assert_refused("")
+    assert_refused("ftp://acme.frappe.cloud")
     assert_refused("https://[not-an-address")
+
+
+@pytest.mark.parametrize("addresses", [
+    ["169.254.169.254"], ["64:ff9b::a9fe:a9fe"], ["93.184.215.14", "10.0.0.5"],
+], ids=str)
+def test_site_on_a_private_address_is_never_contacted(addresses):
+    with site({"server": "Frappe Cloud"}, addresses=addresses) as requests:
+        assert_refused("https://learn.acme.example")
+    assert requests == []
+
+
+def test_site_is_asked_at_the_address_that_was_checked():
+    with site({"server": "Frappe Cloud"}) as requests:
+        connect("https://learn.acme.example:8443")
+    request, = requests
+    assert str(request.url) == "https://93.184.215.14:8443/"
+    assert request.headers["host"] == "learn.acme.example:8443"
+    assert request.extensions["sni_hostname"] == "learn.acme.example"
+
+
+def test_configured_origin_is_welcome():
+    with patch.dict(config.CONFIG, allowed_origins=["https://learn.internal.example/"]), site(addresses=["10.0.0.5"]):
+        assert connect("https://learn.internal.example") == WELCOME
+
+
+def test_next_address_is_tried_when_one_does_not_connect():
+    async def addresses(host):
+        return ["2606:4700::1", "93.184.215.14"]
+
+    def answer(request):
+        if ":" in request.url.host:
+            raise httpx.ConnectError("no route")
+        return httpx.Response(200, headers={"server": "Frappe Cloud"})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(answer))
+    with patch.object(origin, "get_public_addresses", addresses), patch.object(httpx, "AsyncClient", return_value=client):
+        assert connect("https://learn.acme.example") == WELCOME
+
+
+def test_endless_response_body_is_not_read():
+    """A site that streams without end must not fill the memory."""
+    async def run():
+        sent = 0
+
+        async def answer(reader, writer):
+            nonlocal sent
+            writer.write(b"HTTP/1.1 200 OK\r\nx-frappe-request-id: 1\r\n\r\n")
+            try:
+                while sent < 50_000_000:
+                    writer.write(b"x" * 100_000)
+                    await writer.drain()
+                    sent += 100_000
+            except ConnectionError:
+                pass
+            finally:
+                writer.close()
+
+        server = await asyncio.start_server(answer, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        with patch.object(origin, "is_public", return_value=True):
+            headers = await origin.get_site_headers("http", "127.0.0.1", port)
+        server.close()
+        return headers, sent
+
+    headers, sent = asyncio.run(asyncio.wait_for(run(), 10))
+    assert "x-frappe-request-id" in headers
+    assert sent < 50_000_000

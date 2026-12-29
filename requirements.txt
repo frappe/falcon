@@ -1,8 +1,9 @@
-starlette
+starlette>=1.6.0  # for max_body_size
 aiofiles
 uvicorn[standard]
 Jinja2
 aiodocker
+pyjwt>=2  # older ones accept a token that never expires
 httpx
 flake8
 requests
